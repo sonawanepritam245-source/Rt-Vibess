@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RT VIBES — Admin</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+  :root{
+    --bg:           #0A0812;
+    --surface:      #15101F;
+    --surface-2:    #1F1830;
+    --border:       #322750;
+    --text:         #F5F3F0;
+    --text-muted:   #9D93B0;
+    --gold:         #E8B84B;
+    --silver:       #D9D6E8;
+    --violet:       #8B5CF6;
+    --cyan:         #4DD8E8;
+    --magenta:      #D946C7;
+    --danger:       #F0554F;
+  }
+  html,body{ background:var(--bg); color:var(--text); font-family:'Inter',sans-serif; }
+  .font-display{ font-family:'Sora',sans-serif; }
+  .font-mono{ font-family:'JetBrains Mono',monospace; }
+  ::-webkit-scrollbar{ width:8px; height:8px; }
+  ::-webkit-scrollbar-thumb{ background:var(--surface-2); border-radius:8px; }
+  ::-webkit-scrollbar-track{ background:transparent; }
+
+  input[type="text"], input[type="password"], input[type="number"], textarea, select{
+    background: var(--surface-2); border:1px solid var(--border); color:var(--text);
+    border-radius:10px; padding:9px 12px; font-size:14px; width:100%;
+  }
+  input:focus, textarea:focus, select:focus{ outline:none; border-color:var(--violet); box-shadow:0 0 0 3px rgba(139,92,246,0.25); }
+  ::placeholder{ color:var(--text-muted); }
+
+  @keyframes toastIn{ 0%{opacity:0; transform:translateY(-8px);} 100%{opacity:1; transform:translateY(0);} }
+  .toast-in{ animation:toastIn 0.2s ease-out; }
+
+  @keyframes modalIn{ 0%{opacity:0; transform:scale(0.97);} 100%{opacity:1; transform:scale(1);} }
+  .modal-in{ animation:modalIn 0.15s ease-out; }
+
+  .spin{ animation:spin 0.8s linear infinite; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useMemo, createContext, useContext } = React;
+
+/* ============================================================
+   API HELPER
+   ============================================================ */
+async function api(path, options = {}) {
+  const token = localStorage.getItem("rtvibes_admin_token");
+  const headers = { ...(options.headers || {}) };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (options.body && !(options.body instanceof FormData) && typeof options.body !== "string") {
+    headers["Content-Type"] = "application/json";
+    options = { ...options, body: JSON.stringify(options.body) };
+  }
+  const res = await fetch(path, { ...options, headers });
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* no body */ }
+  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  return data;
+}
+
+// Uploads a file directly to Supabase Storage using a signed URL from our API,
+// so large audio files never pass through the serverless function body.
+async function uploadFile(file, kind /* "audio" | "cover" */) {
+  const { signedUrl, token, bucket, path, publicUrl } = await api("/api/uploads/sign", {
+    method: "POST",
+    body: { kind, filename: file.name },
+  });
+  const putRes = await fetch(signedUrl, { method: "PUT", body: file, headers: { "x-upsert": "true" } });
+  if (!putRes.ok) throw new Error(`Upload to storage failed (${putRes.status})`);
+  return { bucket, path, url: publicUrl };
+}
+
+const fmtDuration = (secs) => {
+  const s = Math.max(0, Math.floor(secs || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, "0")}`;
+};
+
+/* ============================================================
+   TOASTS
+   ============================================================ */
+const ToastContext = createContext(null);
+const useToast = () => useContext(ToastContext);
+
+function ToastProvider({ children }) {
+  const [toasts, setToasts] = useState([]);
+  const push = (message, type = "success") => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, message, type }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
+  };
+  return (
+    <ToastContext.Provider value={push}>
+      {children}
+      <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 items-end">
+        {toasts.map((t) => (
+          <div key={t.id}
+               className={`toast-in px-4 py-2.5 rounded-lg text-sm font-medium shadow-xl border ${
+                 t.type === "error"
+                   ? "bg-[#2A1416] border-[var(--danger)]/50 text-[#FF9D98]"
+                   : "bg-[var(--surface)] border-[var(--violet)]/40 text-[var(--text)]"
+               }`}>
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+/* ============================================================
+   ICONS (minimal inline set, matches main site's style)
+   ============================================================ */
+const Icon = ({ d, className = "w-5 h-5", filled = false, viewBox = "0 0 24 24" }) => (
+  <svg viewBox={viewBox} className={className} fill={filled ? "currentColor" : "none"}
+       stroke="currentColor" strokeWidth={filled ? 0 : 1.8} strokeLinecap="round" strokeLinejoin="round">
+    <path d={d} />
+  </svg>
+);
+const IconMusic   = (p) => <Icon {...p} d="M9 18V5l12-2v13 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z M21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />;
+const IconList    = (p) => <Icon {...p} d="M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01" />;
+const IconImage   = (p) => <Icon {...p} d="M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-13Z M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z M21 15l-5.5-5.5-8 8" />;
+const IconPlus    = (p) => <Icon {...p} d="M12 5v14 M5 12h14" />;
+const IconTrash   = (p) => <Icon {...p} d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13" />;
+const IconEdit    = (p) => <Icon {...p} d="M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />;
+const IconUp      = (p) => <Icon {...p} d="M18 15l-6-6-6 6" />;
+const IconDown    = (p) => <Icon {...p} d="M6 9l6 6 6-6" />;
+const IconX       = (p) => <Icon {...p} d="M18 6 6 18 M6 6l12 12" />;
+const IconLogOut  = (p) => <Icon {...p} d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9" />;
+const IconCheck   = (p) => <Icon {...p} d="M20 6 9 17l-5-5" />;
+const IconLoader  = (p) => <Icon {...p} className={`${p.className || "w-5 h-5"} spin`} d="M12 2v4 M12 18v4 M4.9 4.9l2.8 2.8 M16.3 16.3l2.8 2.8 M2 12h4 M18 12h4 M4.9 19.1l2.8-2.8 M16.3 7.7l2.8-2.8" />;
+
+/* ============================================================
+   AUTH
+   ============================================================ */
+function LoginScreen({ onLoggedIn }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  // Simple hardcoded login — no server call, no Supabase account needed.
+  // Change these two values if you ever want a different username/password.
+  const ADMIN_USERNAME = "admin";
+  const ADMIN_PASSWORD = "pritam123";
+
+  const submit = (e) => {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    setTimeout(() => {
+      if (username === ADMIN_USERNAME && password === ADMIN_PASSWORD) {
+        localStorage.setItem("rtvibes_admin_token", "local-admin-session");
+        onLoggedIn(username);
+      } else {
+        setError("Incorrect username or password.");
+      }
+      setBusy(false);
+    }, 300);
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center px-4">
+      <form onSubmit={submit} className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-7">
+        <div className="flex items-center gap-2 mb-1">
+          <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-gradient-to-br from-[var(--violet)] to-[var(--magenta)]">
+            <IconMusic className="w-4 h-4 text-white" />
+          </div>
+          <span className="font-display font-bold text-lg">RT VIBES</span>
+        </div>
+        <p className="text-sm text-[var(--text-muted)] mb-6">Sign in to manage your site.</p>
+
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Username</label>
+        <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} className="mb-4" autoFocus />
+
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Password</label>
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="mb-2" />
+
+        {error && <p className="text-sm text-[var(--danger)] mt-2">{error}</p>}
+
+        <button type="submit" disabled={busy}
+                className="w-full mt-5 py-2.5 rounded-full font-medium text-sm text-white
+                           bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)]
+                           hover:opacity-90 active:scale-[0.98] transition disabled:opacity-50 flex items-center justify-center gap-2">
+          {busy && <IconLoader className="w-4 h-4" />}
+          {busy ? "Signing in..." : "Sign in"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+/* ============================================================
+   MODAL SHELL
+   ============================================================ */
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+         onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`modal-in bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full ${wide ? "max-w-2xl" : "max-w-md"} max-h-[88vh] overflow-y-auto`}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)] sticky top-0 bg-[var(--surface)]">
+          <h3 className="font-display font-semibold text-base">{title}</h3>
+          <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text)] p-1"><IconX className="w-4.5 h-4.5" /></button>
+        </div>
+        <div className="p-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   SONGS PANEL
+   ============================================================ */
+function SongFormModal({ song, onClose, onSaved }) {
+  const toast = useToast();
+  const [title, setTitle] = useState(song?.title || "");
+  const [artist, setArtist] = useState(song?.artist || "");
+  const [album, setAlbum] = useState(song?.album || "");
+  const [genre, setGenre] = useState(song?.genre || "");
+  const [language, setLanguage] = useState(song?.language || "");
+  const [duration, setDuration] = useState(song?.duration || "");
+  const [audioFile, setAudioFile] = useState(null);
+  const [coverFile, setCoverFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!title.trim() || !artist.trim()) { setError("Title and artist are required."); return; }
+    if (!song && !audioFile) { setError("Please choose an audio file."); return; }
+    setError("");
+    setBusy(true);
+    try {
+      let audioUrl = song?.audio;
+      let coverUrl = song?.cover;
+      if (audioFile) {
+        const uploaded = await uploadFile(audioFile, "audio");
+        audioUrl = uploaded.url;
+      }
+      if (coverFile) {
+        const uploaded = await uploadFile(coverFile, "cover");
+        coverUrl = uploaded.url;
+      }
+
+      const payload = { title, artist, album, genre, language, duration: duration || 0, audioUrl, coverUrl };
+
+      const data = await api(song ? `/api/songs/${song.id}` : "/api/songs", {
+        method: song ? "PUT" : "POST",
+        body: payload,
+      });
+      toast(song ? "Song updated." : "Song added.");
+      onSaved(data);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={song ? "Edit song" : "Add a song"} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Title *</label>
+          <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Artist *</label>
+            <input type="text" value={artist} onChange={(e) => setArtist(e.target.value)} />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Album</label>
+            <input type="text" value={album} onChange={(e) => setAlbum(e.target.value)} />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Genre</label>
+            <input type="text" value={genre} onChange={(e) => setGenre(e.target.value)} />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Duration (seconds)</label>
+            <input type="number" min="0" value={duration} onChange={(e) => setDuration(e.target.value)}
+                   placeholder="e.g. 214 for 3:34" />
+          </div>
+        </div>
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Language</label>
+          <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+            <option value="">Not set</option>
+            <option value="hindi">Hindi</option>
+            <option value="marathi">Marathi</option>
+            <option value="telugu">Telugu — goes into Tanu's Fav</option>
+          </select>
+          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+            Sets which language section this song shows up in on the site automatically.
+          </p>
+        </div>
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">
+            Audio file {song ? "(leave empty to keep current)" : "*"}
+          </label>
+          <input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files[0] || null)}
+                 className="text-xs text-[var(--text-muted)] file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0
+                            file:bg-[var(--surface-2)] file:text-[var(--text)] file:text-xs" />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">
+            Cover image {song ? "(leave empty to keep current)" : "(optional)"}
+          </label>
+          <input type="file" accept="image/*" onChange={(e) => setCoverFile(e.target.files[0] || null)}
+                 className="text-xs text-[var(--text-muted)] file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0
+                            file:bg-[var(--surface-2)] file:text-[var(--text)] file:text-xs" />
+        </div>
+
+        {error && <p className="text-sm text-[var(--danger)]">{error}</p>}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-full text-sm text-[var(--text-muted)] hover:text-[var(--text)]">Cancel</button>
+          <button type="submit" disabled={busy}
+                  className="px-5 py-2 rounded-full text-sm font-medium text-white bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)]
+                             hover:opacity-90 active:scale-[0.98] transition disabled:opacity-50 flex items-center gap-2">
+            {busy && <IconLoader className="w-4 h-4" />}
+            {busy ? "Saving..." : "Save song"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ConfirmModal({ title, message, confirmLabel = "Delete", onConfirm, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try { await onConfirm(); onClose(); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={title} onClose={onClose}>
+      <p className="text-sm text-[var(--text-muted)] mb-5">{message}</p>
+      <div className="flex justify-end gap-2">
+        <button onClick={onClose} className="px-4 py-2 rounded-full text-sm text-[var(--text-muted)] hover:text-[var(--text)]">Cancel</button>
+        <button onClick={run} disabled={busy}
+                className="px-5 py-2 rounded-full text-sm font-medium text-white bg-[var(--danger)] hover:opacity-90 active:scale-[0.98] transition disabled:opacity-50 flex items-center gap-2">
+          {busy && <IconLoader className="w-4 h-4" />}
+          {busy ? "Deleting..." : confirmLabel}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function SongsPanel() {
+  const toast = useToast();
+  const [songs, setSongs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [formSong, setFormSong] = useState(undefined); // undefined = closed, null = "new", object = "edit"
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [reordering, setReordering] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try { setSongs(await api("/api/songs")); } catch (e) { toast(e.message, "error"); }
+    setLoading(false);
+  };
+  useEffect(() => { load(); }, []);
+
+  const move = async (index, dir) => {
+    const next = [...songs];
+    const target = index + dir;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    setSongs(next);
+    setReordering(true);
+    try {
+      await api("/api/songs/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order: next.map((s) => s.id) }),
+      });
+    } catch (e) {
+      toast(e.message, "error");
+      load();
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h2 className="font-display font-semibold text-xl">Songs</h2>
+          <p className="text-sm text-[var(--text-muted)]">{songs.length} track{songs.length === 1 ? "" : "s"} live on the site</p>
+        </div>
+        <button onClick={() => setFormSong(null)}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium text-white
+                           bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)] hover:opacity-90 active:scale-[0.98] transition">
+          <IconPlus className="w-4 h-4" /> Add song
+        </button>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-[var(--text-muted)]">Loading songs...</p>
+      ) : songs.length === 0 ? (
+        <div className="border border-dashed border-[var(--border)] rounded-xl p-10 text-center">
+          <IconMusic className="w-6 h-6 text-[var(--text-muted)] mx-auto mb-2" />
+          <p className="text-sm text-[var(--text-muted)]">No songs yet — add your first track to get the site going.</p>
+        </div>
+      ) : (
+        <div className="border border-[var(--border)] rounded-xl overflow-hidden">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-[var(--text-muted)] text-xs uppercase tracking-wide bg-[var(--surface-2)]">
+                <th className="px-4 py-3 font-medium w-10"></th>
+                <th className="px-4 py-3 font-medium">Title</th>
+                <th className="px-4 py-3 font-medium hidden sm:table-cell">Artist</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Album</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Language</th>
+                <th className="px-4 py-3 font-medium hidden md:table-cell">Duration</th>
+                <th className="px-4 py-3 font-medium text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {songs.map((s, i) => (
+                <tr key={s.id} className="border-t border-[var(--border)] hover:bg-[var(--surface-2)]/50">
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-col">
+                      <button disabled={reordering || i === 0} onClick={() => move(i, -1)} className="text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25">
+                        <IconUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button disabled={reordering || i === songs.length - 1} onClick={() => move(i, 1)} className="text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25">
+                        <IconDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-md bg-[var(--surface-2)] overflow-hidden shrink-0">
+                        {s.cover && <img src={s.cover} className="w-full h-full object-cover" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">{s.title}</p>
+                        <p className="text-xs text-[var(--text-muted)] sm:hidden truncate">{s.artist}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-2.5 hidden sm:table-cell text-[var(--text-muted)]">{s.artist}</td>
+                  <td className="px-4 py-2.5 hidden md:table-cell text-[var(--text-muted)]">{s.album || "—"}</td>
+                  <td className="px-4 py-2.5 hidden md:table-cell text-[var(--text-muted)] capitalize">{s.language || "—"}</td>
+                  <td className="px-4 py-2.5 hidden md:table-cell font-mono text-xs text-[var(--text-muted)]">{fmtDuration(s.duration)}</td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center justify-end gap-1">
+                      <button onClick={() => setFormSong(s)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]"><IconEdit className="w-4 h-4" /></button>
+                      <button onClick={() => setDeleteTarget(s)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--surface-2)]"><IconTrash className="w-4 h-4" /></button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {formSong !== undefined && (
+        <SongFormModal
+          song={formSong}
+          onClose={() => setFormSong(undefined)}
+          onSaved={() => load()}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmModal
+          title="Delete song"
+          message={`Remove "${deleteTarget.title}" from RT VIBES? This also deletes its audio and cover files. This can't be undone.`}
+          onConfirm={async () => { await api(`/api/songs/${deleteTarget.id}`, { method: "DELETE" }); toast("Song deleted."); load(); }}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   PLAYLISTS PANEL
+   ============================================================ */
+function PlaylistFormModal({ playlist, onClose, onSaved }) {
+  const toast = useToast();
+  const [name, setName] = useState(playlist?.name || "");
+  const [coverFile, setCoverFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) { setError("Playlist name is required."); return; }
+    setError("");
+    setBusy(true);
+    try {
+      let coverUrl = playlist?.cover;
+      if (coverFile) {
+        const uploaded = await uploadFile(coverFile, "cover");
+        coverUrl = uploaded.url;
+      }
+      const data = await api(playlist ? `/api/playlists/${playlist.id}` : "/api/playlists", {
+        method: playlist ? "PUT" : "POST",
+        body: { name, coverUrl },
+      });
+      toast(playlist ? "Playlist updated." : "Playlist created.");
+      onSaved(data);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={playlist ? "Edit playlist" : "New playlist"} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Name *</label>
+          <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">
+            Cover image {playlist ? "(leave empty to keep current)" : "(optional)"}
+          </label>
+          <input type="file" accept="image/*" onChange={(e) => setCoverFile(e.target.files[0] || null)}
+                 className="text-xs text-[var(--text-muted)] file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0
+                            file:bg-[var(--surface-2)] file:text-[var(--text)] file:text-xs" />
+        </div>
+        {error && <p className="text-sm text-[var(--danger)]">{error}</p>}
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-full text-sm text-[var(--text-muted)] hover:text-[var(--text)]">Cancel</button>
+          <button type="submit" disabled={busy}
+                  className="px-5 py-2 rounded-full text-sm font-medium text-white bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)]
+                             hover:opacity-90 active:scale-[0.98] transition disabled:opacity-50 flex items-center gap-2">
+            {busy && <IconLoader className="w-4 h-4" />}
+            {busy ? "Saving..." : "Save playlist"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function PlaylistSongsModal({ playlist, allSongs, onClose, onChanged }) {
+  const toast = useToast();
+  const [busyId, setBusyId] = useState(null);
+  const memberIds = new Set(playlist.songIds);
+
+  const toggle = async (song) => {
+    setBusyId(song.id);
+    try {
+      if (memberIds.has(song.id)) {
+        await api(`/api/playlists/${playlist.id}/songs`, { method: "DELETE", body: { songId: song.id } });
+      } else {
+        await api(`/api/playlists/${playlist.id}/songs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ songId: song.id }),
+        });
+      }
+      onChanged();
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <Modal title={`Songs in "${playlist.name}"`} onClose={onClose} wide>
+      {allSongs.length === 0 ? (
+        <p className="text-sm text-[var(--text-muted)]">Add some songs first, then come back to build this playlist.</p>
+      ) : (
+        <div className="space-y-1 max-h-[55vh] overflow-y-auto">
+          {allSongs.map((s) => {
+            const inPlaylist = memberIds.has(s.id);
+            return (
+              <div key={s.id} className="flex items-center justify-between gap-3 px-2 py-2 rounded-lg hover:bg-[var(--surface-2)]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-md bg-[var(--surface-2)] overflow-hidden shrink-0">
+                    {s.cover && <img src={s.cover} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">{s.title}</p>
+                    <p className="text-xs text-[var(--text-muted)] truncate">{s.artist}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => toggle(s)}
+                  disabled={busyId === s.id}
+                  className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition ${
+                    inPlaylist
+                      ? "bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)]"
+                      : "bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)] text-white"
+                  }`}
+                >
+                  {busyId === s.id ? <IconLoader className="w-3.5 h-3.5" /> : inPlaylist ? <IconCheck className="w-3.5 h-3.5" /> : <IconPlus className="w-3.5 h-3.5" />}
+                  {inPlaylist ? "Added" : "Add"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function PlaylistsPanel() {
+  const toast = useToast();
+  const [playlists, setPlaylists] = useState([]);
+  const [songs, setSongs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [formPlaylist, setFormPlaylist] = useState(undefined);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [songsTarget, setSongsTarget] = useState(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [pl, sg] = await Promise.all([api("/api/playlists"), api("/api/songs")]);
+      setPlaylists(pl);
+      setSongs(sg);
+    } catch (e) { toast(e.message, "error"); }
+    setLoading(false);
+  };
+  useEffect(() => { load(); }, []);
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h2 className="font-display font-semibold text-xl">Playlists</h2>
+          <p className="text-sm text-[var(--text-muted)]">{playlists.length} playlist{playlists.length === 1 ? "" : "s"}</p>
+        </div>
+        <button onClick={() => setFormPlaylist(null)}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium text-white
+                           bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)] hover:opacity-90 active:scale-[0.98] transition">
+          <IconPlus className="w-4 h-4" /> New playlist
+        </button>
+      </div>
+
+      {loading ? (
+        <p className="text-sm text-[var(--text-muted)]">Loading playlists...</p>
+      ) : playlists.length === 0 ? (
+        <div className="border border-dashed border-[var(--border)] rounded-xl p-10 text-center">
+          <IconList className="w-6 h-6 text-[var(--text-muted)] mx-auto mb-2" />
+          <p className="text-sm text-[var(--text-muted)]">No playlists yet.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          {playlists.map((p) => (
+            <div key={p.id} className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)]">
+              <div className="aspect-square bg-[var(--surface-2)]">
+                {p.cover && <img src={p.cover} className="w-full h-full object-cover" />}
+              </div>
+              <div className="p-3">
+                <p className="font-medium text-sm truncate">{p.name}</p>
+                <p className="text-xs text-[var(--text-muted)] mb-2.5">{p.songIds.length} song{p.songIds.length === 1 ? "" : "s"}</p>
+                <div className="flex items-center gap-1.5">
+                  <button onClick={() => setSongsTarget(p)} className="flex-1 text-xs px-2 py-1.5 rounded-lg bg-[var(--surface-2)] hover:bg-[var(--border)] transition">Manage songs</button>
+                  <button onClick={() => setFormPlaylist(p)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]"><IconEdit className="w-4 h-4" /></button>
+                  <button onClick={() => setDeleteTarget(p)} className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--surface-2)]"><IconTrash className="w-4 h-4" /></button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {formPlaylist !== undefined && (
+        <PlaylistFormModal playlist={formPlaylist} onClose={() => setFormPlaylist(undefined)} onSaved={() => load()} />
+      )}
+      {deleteTarget && (
+        <ConfirmModal
+          title="Delete playlist"
+          message={`Delete "${deleteTarget.name}"? The songs inside it won't be deleted, just this playlist.`}
+          onConfirm={async () => { await api(`/api/playlists/${deleteTarget.id}`, { method: "DELETE" }); toast("Playlist deleted."); load(); }}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+      {songsTarget && (
+        <PlaylistSongsModal
+          playlist={playlists.find((p) => p.id === songsTarget.id) || songsTarget}
+          allSongs={songs}
+          onClose={() => setSongsTarget(null)}
+          onChanged={() => load()}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   SITE & LOGO PANEL — your dedicated logo-upload slot
+   ============================================================ */
+function LogoPanel() {
+  const toast = useToast();
+  const [settings, setSettings] = useState({ siteName: "", tagline: "", logoUrl: null });
+  const [siteName, setSiteName] = useState("");
+  const [tagline, setTagline] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [logoFile, setLogoFile] = useState(null);
+  const [logoPreview, setLogoPreview] = useState(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [savingInfo, setSavingInfo] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api("/api/settings");
+      setSettings(data);
+      setSiteName(data.siteName);
+      setTagline(data.tagline);
+    } catch (e) { toast(e.message, "error"); }
+    setLoading(false);
+  };
+  useEffect(() => { load(); }, []);
+
+  const pickLogo = (file) => {
+    setLogoFile(file);
+    setLogoPreview(file ? URL.createObjectURL(file) : null);
+  };
+
+  const uploadLogo = async () => {
+    if (!logoFile) return;
+    setUploadingLogo(true);
+    try {
+      const { url } = await uploadFile(logoFile, "cover");
+      const data = await api("/api/settings", { method: "PUT", body: { logoUrl: url } });
+      setSettings(data);
+      pickLogo(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      toast("Logo updated — it's live on the site now.");
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const removeLogo = async () => {
+    setUploadingLogo(true);
+    try {
+      const data = await api("/api/settings", { method: "PUT", body: { logoUrl: "" } });
+      setSettings(data);
+      toast("Logo removed — back to the default.");
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const saveInfo = async (e) => {
+    e.preventDefault();
+    setSavingInfo(true);
+    try {
+      const data = await api("/api/settings", {
+        method: "PUT",
+        body: { siteName, tagline },
+      });
+      setSettings(data);
+      toast("Site info saved.");
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setSavingInfo(false);
+    }
+  };
+
+  if (loading) return <p className="text-sm text-[var(--text-muted)]">Loading...</p>;
+
+  return (
+    <div className="max-w-xl space-y-6">
+      <div>
+        <h2 className="font-display font-semibold text-xl mb-1">Site Logo</h2>
+        <p className="text-sm text-[var(--text-muted)] mb-4">This is your personal logo slot — upload it here anytime, no code changes needed.</p>
+
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5">
+          <div className="flex items-center gap-5 mb-5">
+            <div className="w-20 h-20 rounded-xl bg-[var(--surface-2)] flex items-center justify-center overflow-hidden shrink-0">
+              <img src={logoPreview || settings.logoUrl || "/images/logo.png"} alt="Logo" className="w-full h-full object-contain p-2" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-medium">{settings.logoUrl ? "Custom logo active" : "Using default logo"}</p>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">PNG with a transparent background works best.</p>
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => pickLogo(e.target.files[0] || null)}
+            className="text-xs text-[var(--text-muted)] file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0
+                       file:bg-[var(--surface-2)] file:text-[var(--text)] file:text-xs mb-4"
+          />
+
+          <div className="flex items-center gap-2">
+            <button onClick={uploadLogo} disabled={!logoFile || uploadingLogo}
+                    className="flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium text-white
+                               bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)] hover:opacity-90 active:scale-[0.98] transition disabled:opacity-40">
+              {uploadingLogo && <IconLoader className="w-4 h-4" />}
+              {uploadingLogo ? "Uploading..." : "Upload new logo"}
+            </button>
+            {settings.logoUrl && (
+              <button onClick={removeLogo} disabled={uploadingLogo}
+                      className="px-4 py-2 rounded-full text-sm text-[var(--text-muted)] hover:text-[var(--danger)] transition disabled:opacity-40">
+                Remove logo
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <form onSubmit={saveInfo} className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5">
+        <h3 className="font-display font-semibold text-base mb-3.5">Site info</h3>
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Site name</label>
+        <input type="text" value={siteName} onChange={(e) => setSiteName(e.target.value)} className="mb-3.5" />
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Tagline</label>
+        <input type="text" value={tagline} onChange={(e) => setTagline(e.target.value)} className="mb-4" />
+        <button type="submit" disabled={savingInfo}
+                className="px-4 py-2 rounded-full text-sm font-medium text-white bg-gradient-to-r from-[var(--violet)] to-[var(--magenta)]
+                           hover:opacity-90 active:scale-[0.98] transition disabled:opacity-40 flex items-center gap-2">
+          {savingInfo && <IconLoader className="w-4 h-4" />}
+          {savingInfo ? "Saving..." : "Save site info"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+/* ============================================================
+   DASHBOARD SHELL
+   ============================================================ */
+function Dashboard({ username, onLoggedOut }) {
+  const [tab, setTab] = useState("songs");
+  const tabs = [
+    { id: "songs",     label: "Songs",     icon: IconMusic },
+    { id: "playlists", label: "Playlists", icon: IconList },
+    { id: "logo",      label: "Logo & Site", icon: IconImage },
+  ];
+
+  const logout = () => {
+    localStorage.removeItem("rtvibes_admin_token");
+    onLoggedOut();
+  };
+
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-[var(--border)] bg-[var(--surface)]/70 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-gradient-to-br from-[var(--violet)] to-[var(--magenta)]">
+              <IconMusic className="w-3.5 h-3.5 text-white" />
+            </div>
+            <span className="font-display font-bold text-base">RT VIBES <span className="text-[var(--text-muted)] font-normal">/ admin</span></span>
+          </div>
+          <div className="flex items-center gap-3">
+            <a href="/" target="_blank" className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] hidden sm:inline">View site &rarr;</a>
+            <span className="text-xs text-[var(--text-muted)] hidden sm:inline">{username}</span>
+            <button onClick={logout} className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text)] px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface-2)]">
+              <IconLogOut className="w-3.5 h-3.5" /> Log out
+            </button>
+          </div>
+        </div>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex gap-1 pb-2">
+          {tabs.map((t) => (
+            <button key={t.id} onClick={() => setTab(t.id)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium transition ${
+                      tab === t.id ? "bg-[var(--surface-2)] text-[var(--text)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}>
+              <t.icon className="w-3.5 h-3.5" /> {t.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7">
+        {tab === "songs" && <SongsPanel />}
+        {tab === "playlists" && <PlaylistsPanel />}
+        {tab === "logo" && <LogoPanel />}
+      </main>
+    </div>
+  );
+}
+
+/* ============================================================
+   APP ROOT
+   ============================================================ */
+function App() {
+  const [status, setStatus] = useState("checking"); // checking | out | in
+  const [username, setUsername] = useState("");
+
+  useEffect(() => {
+    const token = localStorage.getItem("rtvibes_admin_token");
+    if (!token) { setStatus("out"); return; }
+    // We don't have a lightweight "who am I" endpoint anymore since Supabase
+    // sessions are verified per-request; just trust the stored token and let
+    // the first real API call catch an expired/invalid one.
+    setUsername("Admin");
+    setStatus("in");
+  }, []);
+
+  if (status === "checking") {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <IconLoader className="w-6 h-6 text-[var(--text-muted)]" />
+      </div>
+    );
+  }
+
+  return (
+    <ToastProvider>
+      {status === "out" ? (
+        <LoginScreen onLoggedIn={(u) => { setUsername(u); setStatus("in"); }} />
+      ) : (
+        <Dashboard username={username} onLoggedOut={() => setStatus("out")} />
+      )}
+    </ToastProvider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>

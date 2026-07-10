@@ -1,0 +1,12 @@
+{
+  "name": "rt-vibes",
+  "version": "2.0.0",
+  "description": "RT VIBES — music streaming site, running on Vercel serverless functions with Supabase (Postgres + Storage) as the backend.",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0"
+  }
+}

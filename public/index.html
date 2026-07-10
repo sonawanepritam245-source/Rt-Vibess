@@ -1,0 +1,1402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RT VIBES — Music Streaming</title>
+
+<!-- Fonts: Sora (display), Inter (body), JetBrains Mono (timestamps/data) -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- Firebase — powers the real two-person chat (messages, presence, typing) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+
+<style>
+  :root{
+    --bg:           #0A0812;
+    --surface:      #15101F;
+    --surface-2:    #1F1830;
+    --border:       #322750;
+    --text:         #F5F3F0;
+    --text-muted:   #9D93B0;
+    --gold:         #E8B84B;
+    --silver:       #D9D6E8;
+    --violet:       #8B5CF6;
+    --cyan:         #4DD8E8;
+    --magenta:      #D946C7;
+  }
+  html,body{ background:var(--bg); color:var(--text); font-family:'Inter',sans-serif; }
+  .font-display{ font-family:'Sora',sans-serif; }
+  .font-mono{ font-family:'JetBrains Mono',monospace; }
+
+  ::-webkit-scrollbar{ width:8px; height:8px; }
+  ::-webkit-scrollbar-thumb{ background:var(--surface-2); border-radius:8px; }
+  ::-webkit-scrollbar-track{ background:transparent; }
+
+  /* signature: tiny animated equalizer bars, colored like the logo's bar EQ */
+  .eq{ display:flex; align-items:flex-end; gap:2px; height:14px; }
+  .eq span{ width:3px; border-radius:1px; animation:eqbounce 0.9s ease-in-out infinite; }
+  .eq span:nth-child(1){ background:var(--magenta); animation-delay:-0.6s; }
+  .eq span:nth-child(2){ background:var(--gold);     animation-delay:-0.3s; }
+  .eq span:nth-child(3){ background:var(--cyan);     animation-delay:0s; }
+  @keyframes eqbounce{ 0%,100%{ height:3px; } 50%{ height:14px; } }
+
+  /* card pop animation on click/tap */
+  @keyframes cardPop{
+    0%   { transform:scale(1); }
+    35%  { transform:scale(0.94); }
+    65%  { transform:scale(1.045); }
+    100% { transform:scale(1); }
+  }
+  .card-pop{ animation:cardPop 0.42s cubic-bezier(.34,1.56,.64,1); }
+
+  /* glow ring pulse that fires once when a card is tapped */
+  @keyframes ringPulse{
+    0%   { box-shadow:0 0 0 0 rgba(139,92,246,0.55), 0 0 0 0 rgba(232,184,75,0.4); opacity:1; }
+    100% { box-shadow:0 0 0 14px rgba(139,92,246,0), 0 0 0 26px rgba(232,184,75,0); opacity:0; }
+  }
+  .ring-pulse{ animation:ringPulse 0.55s ease-out; }
+
+  /* ripple burst from click point */
+  .ripple{
+    position:absolute; border-radius:50%; pointer-events:none;
+    background:radial-gradient(circle, rgba(232,184,75,0.55) 0%, rgba(139,92,246,0.35) 45%, transparent 70%);
+    transform:translate(-50%,-50%) scale(0);
+    animation:rippleGrow 0.6s ease-out forwards;
+  }
+  @keyframes rippleGrow{
+    0%   { transform:translate(-50%,-50%) scale(0);   opacity:0.9; }
+    100% { transform:translate(-50%,-50%) scale(4.5); opacity:0; }
+  }
+
+  @keyframes logoGlow{
+    0%,100%{ filter:drop-shadow(0 0 6px rgba(139,92,246,0.55)) drop-shadow(0 0 2px rgba(232,184,75,0.4)); }
+    50%    { filter:drop-shadow(0 0 14px rgba(217,70,199,0.65)) drop-shadow(0 0 6px rgba(77,216,232,0.5)); }
+  }
+  .logo-glow{ animation:logoGlow 3.2s ease-in-out infinite; }
+
+  .seek-track{ height:4px; border-radius:4px; background:var(--surface-2); position:relative; cursor:pointer; }
+  .seek-fill{ height:4px; border-radius:4px; background:linear-gradient(90deg, var(--magenta), var(--violet), var(--cyan)); }
+  .seek-handle{
+    width:10px; height:10px; border-radius:50%; background:var(--gold);
+    box-shadow:0 0 0 4px rgba(232,184,75,0.22);
+    position:absolute; top:50%; transform:translate(-50%,-50%);
+  }
+
+  input[type="range"].slider{ -webkit-appearance:none; height:4px; border-radius:4px; background:var(--surface-2); }
+  input[type="range"].slider::-webkit-slider-thumb{
+    -webkit-appearance:none; width:12px; height:12px; border-radius:50%;
+    background:var(--gold); cursor:pointer; box-shadow:0 0 0 4px rgba(232,184,75,0.22);
+  }
+
+  .toggle-track{ width:44px; height:24px; border-radius:999px; background:var(--surface-2); transition:.2s; position:relative; cursor:pointer; }
+  .toggle-track.on{ background:linear-gradient(90deg, var(--violet), var(--magenta)); }
+  .toggle-thumb{ width:18px; height:18px; border-radius:50%; background:var(--text); position:absolute; top:3px; left:3px; transition:.2s; }
+  .toggle-track.on .toggle-thumb{ left:23px; }
+
+  .no-scrollbar{ scrollbar-width:none; -ms-overflow-style:none; }
+  .no-scrollbar::-webkit-scrollbar{ display:none; }
+
+  .card-hover-overlay{ opacity:0; transition:opacity .18s ease; }
+  .card-group:hover .card-hover-overlay{ opacity:1; }
+
+  @media (prefers-reduced-motion: reduce){
+    .eq span{ animation:none; height:8px; }
+  }
+
+  /* ---------- Chat widget ---------- */
+  @keyframes dotPulse{
+    0%   { box-shadow:0 0 0 0 rgba(46,213,115,0.55); }
+    70%  { box-shadow:0 0 0 6px rgba(46,213,115,0); }
+    100% { box-shadow:0 0 0 0 rgba(46,213,115,0); }
+  }
+  .dot-pulse{ animation:dotPulse 2s ease-out infinite; }
+
+  @keyframes chatPanelIn{
+    0%   { opacity:0; transform:translateY(16px) scale(0.98); }
+    100% { opacity:1; transform:translateY(0) scale(1); }
+  }
+  .chat-panel-in{ animation:chatPanelIn 0.22s cubic-bezier(.2,.8,.3,1); }
+
+  @keyframes chatBubbleIn{
+    0%   { opacity:0; transform:translateY(6px); }
+    100% { opacity:1; transform:translateY(0); }
+  }
+  .chat-bubble-in{ animation:chatBubbleIn 0.18s ease-out; }
+
+  .typing-dot{
+    width:6px; height:6px; border-radius:50%; background:var(--text-muted);
+    display:inline-block; animation:typingBounce 1.1s ease-in-out infinite;
+  }
+  .typing-dot:nth-child(1){ animation-delay:0s; }
+  .typing-dot:nth-child(2){ animation-delay:0.15s; }
+  .typing-dot:nth-child(3){ animation-delay:0.3s; }
+  @keyframes typingBounce{
+    0%,60%,100%{ transform:translateY(0); opacity:0.5; }
+    30%{ transform:translateY(-4px); opacity:1; }
+  }
+
+  @keyframes fabPop{
+    0%{ transform:scale(0.85); opacity:0; }
+    100%{ transform:scale(1); opacity:1; }
+  }
+  .fab-pop{ animation:fabPop 0.3s cubic-bezier(.34,1.56,.64,1); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useContext, createContext, useMemo } = React;
+
+/* ============================================================
+   MOCK DATA LAYER
+   Phase 2 note: replace this module with calls to:
+     GET /api/songs            -> SONGS
+     GET /api/playlists        -> PLAYLISTS
+   Keep the shape identical so components don't need to change.
+   ============================================================ */
+/* ============================================================
+   DATA LAYER — fetches real songs, playlists, and site settings
+   (logo, name) from the backend built for this site. Everything
+   you add or change in /admin shows up here automatically.
+   ============================================================ */
+const DataContext = createContext(null);
+const useData = () => useContext(DataContext);
+
+function DataProvider({ children }) {
+  const [songs, setSongs] = useState([]);
+  const [playlists, setPlaylists] = useState([]);
+  const [siteSettings, setSiteSettings] = useState({ siteName: "RT VIBES", tagline: "", logoUrl: null });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const loadAll = async () => {
+    try {
+      const [songsRes, playlistsRes, settingsRes] = await Promise.all([
+        fetch("/api/songs"),
+        fetch("/api/playlists"),
+        fetch("/api/settings"),
+      ]);
+      if (!songsRes.ok || !playlistsRes.ok || !settingsRes.ok) throw new Error("Request failed");
+      const [songsData, playlistsData, settingsData] = await Promise.all([
+        songsRes.json(), playlistsRes.json(), settingsRes.json(),
+      ]);
+      setSongs(songsData);
+      setPlaylists(playlistsData);
+      setSiteSettings(settingsData);
+      setError(null);
+    } catch (e) {
+      setError("Couldn't reach the RT VIBES server. Is the backend running?");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    // Light polling so songs/logo added from /admin on another device show up
+    // here without needing a manual refresh.
+    const id = setInterval(loadAll, 20000);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <DataContext.Provider value={{ songs, playlists, siteSettings, loading, error, refresh: loadAll }}>
+      {children}
+    </DataContext.Provider>
+  );
+}
+
+/* ============================================================
+   FIREBASE SETUP — this is what makes the chat real between you two.
+   Firebase Realtime Database is free and needs no server code.
+
+   1. Go to https://console.firebase.google.com -> "Add project" (free,
+      no credit card).
+   2. In the project: Build > Realtime Database > "Create Database"
+      -> start in test mode (we lock it down with rules in step 4).
+   3. Project settings (gear icon, top left) > General > scroll to
+      "Your apps" > click the web icon (</>) > register an app
+      -> copy the firebaseConfig object it shows you and paste the
+         values into FIREBASE_CONFIG below.
+   4. Realtime Database > Rules tab, paste this and click Publish
+      (blocks strangers from reading/writing even without a password):
+        {
+          "rules": { ".read": "auth != null", ".write": "auth != null" }
+        }
+   5. Build > Authentication > Sign-in method > enable "Anonymous".
+   6. Refresh this page — the chatbox will say "Connect Firebase" until
+      steps 1-5 are done, then switch on automatically.
+   ============================================================ */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCHSC59zrPatD3g00prrb3WJQ3bM5lw4L8",
+  authDomain: "rt-vibes.firebaseapp.com",
+  databaseURL: "https://rt-vibes-default-rtdb.firebaseio.com",
+  projectId: "rt-vibes",
+  appId: "1:924857605131:web:99650d5a6a641c243a7b0e",
+};
+
+const FIREBASE_READY = typeof firebase !== "undefined" && FIREBASE_CONFIG.apiKey !== "REPLACE_ME";
+let chatDB = null;
+if (FIREBASE_READY) {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  chatDB = firebase.database();
+  firebase.auth().signInAnonymously().catch((e) => console.error("Firebase auth failed:", e));
+}
+
+/* ============================================================
+   CHAT DATA LAYER
+   Two real people share this chat — no simulated replies. Rename
+   these labels to whatever you two actually go by.
+   ============================================================ */
+const PEOPLE = [
+  { id: "u1", name: "You" },
+  { id: "u2", name: "Her" },
+];
+
+// Either of you can pick a theme from here and it stays synced for both,
+// via the `chatTheme` node in the database.
+const CHAT_THEMES = [
+  { id: "violet",  name: "Classic Violet", grad: ["#8B5CF6", "#D946C7"] },
+  { id: "sunset",  name: "Sunset Blush",   grad: ["#FF6B9D", "#FFA45B"] },
+  { id: "ocean",   name: "Ocean Cyan",     grad: ["#4DD8E8", "#3B82F6"] },
+  { id: "gold",    name: "Midnight Gold",  grad: ["#E8B84B", "#C9A227"] },
+  { id: "rose",    name: "Rose Velvet",    grad: ["#D946C7", "#831843"] },
+  { id: "mint",    name: "Mint Fresh",     grad: ["#34D399", "#0EA5A5"] },
+];
+
+const fmtClock = (ts) => {
+  const d = new Date(ts);
+  let h = d.getHours();
+  const m = d.getMinutes().toString().padStart(2, "0");
+  const ampm = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `${h}:${m} ${ampm}`;
+};
+
+const formatLastActive = (ts) => {
+  const mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+};
+
+/* ============================================================
+   ICONS — inline SVG, no external icon-pack dependency
+   ============================================================ */
+const Icon = ({ d, className = "w-5 h-5", filled = false, viewBox = "0 0 24 24" }) => (
+  <svg viewBox={viewBox} className={className} fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d={d} />
+  </svg>
+);
+const IconSearch    = (p) => <Icon {...p} d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm10 2-4.3-4.3" />;
+const IconHeart      = (p) => <Icon {...p} d="M12.1 8.64 12 8.75l-.1-.11C10.14 6.6 6.9 7.13 5.6 9.28c-1.1 1.8-.6 4.1 1.1 5.7l5.05 4.6a.6.6 0 0 0 .8 0l5.05-4.6c1.7-1.6 2.2-3.9 1.1-5.7-1.3-2.15-4.54-2.68-6.4-.64Z" />;
+const IconPlay       = (p) => <Icon {...p} d="M7 5.5v13l11-6.5-11-6.5Z" />;
+const IconPause      = (p) => <Icon {...p} d="M7 5h3v14H7V5Zm7 0h3v14h-3V5Z" />;
+const IconSkipFwd    = (p) => <Icon {...p} d="M5 5v14l9-7-9-7Zm10 0v14l9-7-9-7Z" />;
+const IconSkipBack   = (p) => <Icon {...p} d="M19 5v14l-9-7 9-7ZM9 5v14L0 12l9-7Z" viewBox="0 0 19 19" />;
+const IconShuffle    = (p) => <Icon {...p} d="M3 6h3.5L15 17h3M3 18h3.5l1.6-2.1M21 6h-3l-1.9 2.5M18 4l3 2-3 2M18 16l3 2-3 2" />;
+const IconRepeat     = (p) => <Icon {...p} d="M4 7h13l-2.5-2.5M20 17H7l2.5 2.5M4 7v6a3 3 0 0 0 3 3h2M20 17v-6a3 3 0 0 0-3-3h-2" />;
+const IconVolume     = (p) => <Icon {...p} d="M4 9v6h4l5 5V4L8 9H4Zm12.5 1a4 4 0 0 1 0 4" />;
+const IconX          = (p) => <Icon {...p} d="M6 6l12 12M18 6 6 18" />;
+const IconHome        = (p) => <Icon {...p} d="M4 11.5 12 4l8 7.5M6 10v9h12v-9" />;
+const IconList        = (p) => <Icon {...p} d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />;
+const IconSettings    = (p) => <Icon {...p} d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm8 3-1.5 2 1 2.2-2.2 1.3-2 .2-1.3 1.9h-2L11 21.6l-2-.2-2.2-1.3 1-2.2L6.3 16l-1.5-2 1.5-2-1-2.2 2.2-1.3 2-.2L11 6h2l2 .2 2.2 1.3-1 2.2 1.5 2Z" viewBox="0 0 24 24" />;
+const IconChat        = (p) => <Icon {...p} d="M4 5.5h16a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1H9l-4.4 3.6a.5.5 0 0 1-.8-.4V17H4a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z" />;
+const IconPalette     = (p) => <Icon {...p} d="M12 3a9 9 0 1 0 0 18c1.1 0 1.7-.9 1.2-1.85-.25-.5-.1-1.1.4-1.35.3-.15.65-.15.95 0 .6.3 1.35.15 1.75-.4A9 9 0 0 0 12 3Z M7.5 12.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z M8.5 8.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z M13 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z M16.5 10.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" />;
+const IconSend        = (p) => <Icon {...p} d="M3.5 12 20.5 4l-6 16-3.2-6.8L3.5 12Z" />;
+const IconChevronLeft = (p) => <Icon {...p} d="M15 5 8 12l7 7" />;
+const IconMusicNote    = (p) => <Icon {...p} d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />;
+const IconStar          = (p) => <Icon {...p} d="M12 3.2 14.7 9l6.3.6-4.7 4.2 1.4 6.2L12 16.9 6.3 20l1.4-6.2L3 9.6 9.3 9 12 3.2Z" />;
+
+/* ============================================================
+   GLOBAL PLAYER CONTEXT
+   Real playback via an <audio> element bound to song.audio
+   (a public Supabase Storage URL returned by the API).
+   ============================================================ */
+const PlayerContext = createContext(null);
+const usePlayer = () => useContext(PlayerContext);
+
+function PlayerProvider({ children }) {
+  const { songs } = useData();
+  const [queue, setQueue] = useState([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);     // seconds
+  const [volume, setVolume] = useState(70);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState(false);
+  const [favourites, setFavourites] = useState(new Set());
+  const audioRef = useRef(null);
+
+  const currentSong = queue[currentIndex] || null;
+
+  // Keep the queue in sync with the real song library, without disrupting
+  // playback every time the 20s background poll re-fetches identical data.
+  useEffect(() => {
+    setQueue((prevQueue) => {
+      const sameIds = prevQueue.length === songs.length && prevQueue.every((s, i) => s.id === songs[i].id);
+      return sameIds ? prevQueue : songs;
+    });
+  }, [songs]);
+
+  // Create the underlying <audio> element once
+  useEffect(() => {
+    const audio = new Audio();
+    audio.volume = volume / 100;
+    audioRef.current = audio;
+    const onTimeUpdate = () => setProgress(audio.currentTime);
+    const onEnded = () => {
+      if (repeatRef.current) {
+        audio.currentTime = 0;
+        audio.play();
+      } else {
+        playNextRef.current();
+      }
+    };
+    audio.addEventListener("timeupdate", onTimeUpdate);
+    audio.addEventListener("ended", onEnded);
+    return () => {
+      audio.pause();
+      audio.removeEventListener("timeupdate", onTimeUpdate);
+      audio.removeEventListener("ended", onEnded);
+    };
+  }, []);
+
+  // Refs so the "ended" listener (registered once) always sees latest values
+  const repeatRef = useRef(repeat);
+  useEffect(() => { repeatRef.current = repeat; }, [repeat]);
+  const playNextRef = useRef(() => {});
+
+  // Load the current song into the audio element whenever it changes
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentSong) return;
+    if (audio.src !== window.location.origin + currentSong.audio) {
+      audio.src = currentSong.audio;
+      audio.currentTime = 0;
+      setProgress(0);
+    }
+    if (isPlaying) audio.play().catch(() => {});
+    // eslint-disable-next-line
+  }, [currentSong && currentSong.id]);
+
+  // Play / pause in response to isPlaying
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (isPlaying) audio.play().catch(() => {});
+    else audio.pause();
+  }, [isPlaying]);
+
+  // Volume
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.volume = volume / 100;
+  }, [volume]);
+
+  const playSong = (song) => {
+    const idx = queue.findIndex((s) => s.id === song.id);
+    setCurrentIndex(idx === -1 ? 0 : idx);
+    setProgress(0);
+    setIsPlaying(true);
+  };
+  const togglePlay = () => currentSong && setIsPlaying((p) => !p);
+  const playNext = () => {
+    setProgress(0);
+    setCurrentIndex((i) => {
+      if (shuffle) return Math.floor(Math.random() * queue.length);
+      return (i + 1) % queue.length;
+    });
+    setIsPlaying(true);
+  };
+  playNextRef.current = playNext;
+  const playPrev = () => {
+    setProgress(0);
+    setCurrentIndex((i) => (i - 1 + queue.length) % queue.length);
+    setIsPlaying(true);
+  };
+  const seekTo = (seconds) => {
+    const clamped = Math.min(Math.max(0, seconds), currentSong?.duration || 0);
+    if (audioRef.current) audioRef.current.currentTime = clamped;
+    setProgress(clamped);
+  };
+  const toggleFavourite = (songId) => {
+    setFavourites((prev) => {
+      const next = new Set(prev);
+      next.has(songId) ? next.delete(songId) : next.add(songId);
+      return next;
+    });
+  };
+
+  return (
+    <PlayerContext.Provider value={{
+      queue, currentSong, isPlaying, progress, volume, shuffle, repeat, favourites,
+      playSong, togglePlay, playNext, playPrev, seekTo,
+      setVolume, setShuffle, setRepeat, toggleFavourite,
+    }}>
+      {children}
+    </PlayerContext.Provider>
+  );
+}
+
+const fmtTime = (s) => {
+  if (!s || s < 0) s = 0;
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, "0")}`;
+};
+
+/* ============================================================
+   NAVBAR
+   ============================================================ */
+function NavBar({ view, setView, search, setSearch }) {
+  const { siteSettings } = useData();
+  const links = [
+    { id: "home",       label: "Home",        icon: IconHome },
+    { id: "hindi",      label: "Hindi",       icon: IconMusicNote },
+    { id: "marathi",    label: "Marathi",     icon: IconMusicNote },
+    { id: "telugu",     label: "Tanu's Fav",  icon: IconStar },
+    { id: "playlists",  label: "Playlists",   icon: IconList },
+    { id: "favourites", label: "Favourites",  icon: IconHeart },
+    { id: "settings",   label: "Settings",    icon: IconSettings },
+  ];
+  return (
+    <header className="fixed top-0 inset-x-0 z-40 bg-[var(--bg)]/85 backdrop-blur-md border-b border-[var(--border)]
+                        shadow-[0_1px_30px_-10px_rgba(139,92,246,0.55)]">
+      <div className="max-w-7xl mx-auto h-[64px] sm:h-[70px] px-3 sm:px-6 flex items-center gap-3 sm:gap-6">
+        {/* Logo — swap it anytime from /admin, no code changes needed */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <img
+            src={siteSettings.logoUrl || "./images/logo.png"}
+            alt={siteSettings.siteName}
+            className="w-8 h-8 sm:w-11 sm:h-11 object-contain logo-glow"
+          />
+          <span className="font-display font-extrabold text-sm sm:text-lg tracking-wide bg-clip-text text-transparent
+                            bg-gradient-to-r from-[var(--gold)] via-[var(--silver)] to-[var(--violet)] whitespace-nowrap">
+            {siteSettings.siteName}
+          </span>
+        </div>
+
+        {/* Nav links */}
+        <nav className="hidden md:flex items-center gap-1">
+          {links.map((l) => (
+            <button
+              key={l.id}
+              onClick={() => setView(l.id)}
+              className={`relative px-3.5 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 group
+                ${view === l.id ? "text-[var(--text)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"}`}
+            >
+              <l.icon className="w-4 h-4" /> {l.label}
+              <span
+                className={`absolute left-3 right-3 -bottom-0.5 h-[2px] rounded-full transition-all duration-300
+                  bg-gradient-to-r from-[var(--magenta)] via-[var(--gold)] to-[var(--cyan)]
+                  ${view === l.id ? "opacity-100 scale-x-100" : "opacity-0 scale-x-0 group-hover:opacity-60 group-hover:scale-x-100"}`}
+              />
+            </button>
+          ))}
+        </nav>
+
+        {/* Search */}
+        <div className="flex-1 flex justify-center min-w-0">
+          <div className="w-full max-w-md relative">
+            <IconSearch className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search songs, artists, albums..."
+              className="w-full bg-[var(--surface)] border border-[var(--border)] rounded-full pl-9 pr-4 py-2 text-sm
+                         placeholder:text-[var(--text-muted)] transition-shadow
+                         focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/60 focus:shadow-[0_0_18px_-2px_rgba(217,70,199,0.5)]"
+            />
+          </div>
+        </div>
+
+        {/* mobile nav (compact icons) */}
+        <nav className="md:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar shrink-0 max-w-[38vw]">
+          {links.map((l) => (
+            <button key={l.id} onClick={() => setView(l.id)} aria-label={l.label}
+              className={`shrink-0 ${view === l.id ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}>
+              <l.icon className="w-5 h-5" />
+            </button>
+          ))}
+        </nav>
+      </div>
+    </header>
+  );
+}
+
+/* ============================================================
+   SONG CARD + GRID
+   ============================================================ */
+function SongCard({ song, onOpen }) {
+  const { currentSong, isPlaying, playSong, favourites, toggleFavourite } = usePlayer();
+  const isActive = currentSong?.id === song.id;
+  const isFav = favourites.has(song.id);
+  const [popping, setPopping] = useState(false);
+  const [ripples, setRipples] = useState([]);
+  const cardRef = useRef(null);
+
+  const triggerPop = (e) => {
+    setPopping(true);
+    setTimeout(() => setPopping(false), 450);
+    if (cardRef.current) {
+      const rect = cardRef.current.getBoundingClientRect();
+      const x = (e.clientX ?? rect.left + rect.width / 2) - rect.left;
+      const y = (e.clientY ?? rect.top + rect.height / 2) - rect.top;
+      const id = Date.now() + Math.random();
+      setRipples((r) => [...r, { id, x, y }]);
+      setTimeout(() => setRipples((r) => r.filter((rp) => rp.id !== id)), 620);
+    }
+  };
+
+  const handleClick = (e) => {
+    triggerPop(e);
+    onOpen(song);
+  };
+
+  return (
+    <div
+      ref={cardRef}
+      className={`card-group group cursor-pointer select-none ${popping ? "card-pop" : ""}`}
+      onClick={handleClick}
+    >
+      <div className={`relative rounded-xl overflow-hidden aspect-square bg-[var(--surface)] ${popping ? "ring-pulse" : ""}`}>
+        <img src={song.cover} alt={song.title} className="w-full h-full object-cover" loading="lazy" />
+        {ripples.map((r) => (
+          <span key={r.id} className="ripple" style={{ left: r.x, top: r.y, width: 90, height: 90 }} />
+        ))}
+        <div className="card-hover-overlay absolute inset-0 bg-black/50 flex items-center justify-center gap-3">
+          <button
+            onClick={(e) => { e.stopPropagation(); triggerPop(e); playSong(song); }}
+            className="w-11 h-11 rounded-full bg-[var(--gold)] text-black flex items-center justify-center
+                       hover:scale-110 active:scale-95 transition-transform duration-200"
+            aria-label="Play"
+          >
+            <IconPlay className="w-5 h-5" filled />
+          </button>
+          <button
+            onClick={(e) => { e.stopPropagation(); triggerPop(e); toggleFavourite(song.id); }}
+            className="w-11 h-11 rounded-full bg-white/10 flex items-center justify-center hover:bg-white/20
+                       hover:scale-110 active:scale-95 transition-transform duration-200"
+            aria-label="Toggle favourite"
+          >
+            <IconHeart className="w-5 h-5" filled={isFav} className={isFav ? "w-5 h-5 text-[var(--gold)]" : "w-5 h-5"} />
+          </button>
+        </div>
+        {isActive && (
+          <div className="absolute bottom-2 left-2 bg-black/60 rounded-md px-2 py-1">
+            <div className="eq"><span/><span/><span/></div>
+          </div>
+        )}
+      </div>
+      <div className="mt-2.5 px-0.5">
+        <p className="font-medium text-sm truncate">{song.title}</p>
+        <p className="text-xs text-[var(--text-muted)] truncate">{song.artist}</p>
+      </div>
+    </div>
+  );
+}
+
+function SongGrid({ songs, onOpen, heading }) {
+  if (songs.length === 0) {
+    return <p className="text-[var(--text-muted)] text-sm py-10 text-center">No tracks here yet.</p>;
+  }
+  return (
+    <section className="mb-10">
+      {heading && <h2 className="font-display font-semibold text-xl mb-4">{heading}</h2>}
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
+        {songs.map((s) => <SongCard key={s.id} song={s} onOpen={onOpen} />)}
+      </div>
+    </section>
+  );
+}
+
+/* ============================================================
+   SONG DETAILS MODAL
+   ============================================================ */
+function SongModal({ song, onClose }) {
+  const { playSong, currentSong, isPlaying, togglePlay, favourites, toggleFavourite } = usePlayer();
+  if (!song) return null;
+  const isActive = currentSong?.id === song.id;
+  const isNowPlaying = isActive && isPlaying;
+  const isFav = favourites.has(song.id);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="relative bg-[var(--surface)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* ambient gradient wash behind the cover, echoes the EQ palette */}
+        <div
+          className="absolute inset-x-0 top-0 h-56 rounded-t-2xl opacity-30 pointer-events-none"
+          style={{ background: "radial-gradient(120% 100% at 20% 0%, var(--violet), transparent 60%), radial-gradient(120% 100% at 80% 0%, var(--magenta), transparent 55%)" }}
+        />
+        <div className="relative flex justify-end p-3">
+          <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text)] transition-colors" aria-label="Close">
+            <IconX className="w-5 h-5" />
+          </button>
+        </div>
+        <div className="relative px-6 pb-6 flex flex-col sm:flex-row gap-6">
+          <div className="relative w-full sm:w-52 h-52 shrink-0">
+            <img
+              src={song.cover}
+              alt={song.title}
+              className="w-full h-full rounded-xl object-cover shadow-[0_8px_30px_rgba(0,0,0,0.45)]"
+            />
+            {isNowPlaying && (
+              <div className="absolute bottom-3 left-3 bg-black/60 backdrop-blur-sm rounded-full px-2.5 py-1.5">
+                <div className="eq"><span/><span/><span/></div>
+              </div>
+            )}
+          </div>
+          <div className="flex-1 min-w-0">
+            <span className="inline-block text-[11px] uppercase tracking-wide text-[var(--gold)] bg-[var(--gold)]/10 border border-[var(--gold)]/25 rounded-full px-2.5 py-0.5 mb-2">
+              {song.genre}
+            </span>
+            <h3 className="font-display font-bold text-2xl leading-tight mb-1">{song.title}</h3>
+            <p className="text-[var(--text-muted)] mb-5">{song.artist} · {song.album}</p>
+
+            <div className="flex items-center gap-3 mb-6">
+              <button
+                onClick={() => (isActive ? togglePlay() : playSong(song))}
+                className="px-4 py-2 rounded-full bg-[var(--gold)] text-black font-medium text-sm flex items-center gap-2 hover:opacity-90 transition-opacity"
+              >
+                {isNowPlaying ? <IconPause className="w-4 h-4" filled /> : <IconPlay className="w-4 h-4" filled />}
+                {isNowPlaying ? "Pause" : "Play"}
+              </button>
+              <button
+                onClick={() => toggleFavourite(song.id)}
+                className={`w-10 h-10 rounded-full border border-[var(--border)] flex items-center justify-center transition-colors
+                  ${isFav ? "text-[var(--gold)] border-[var(--gold)]/40" : "text-[var(--text-muted)] hover:text-[var(--text)]"}`}
+                aria-label="Toggle favourite"
+              >
+                <IconHeart className="w-4 h-4" filled={isFav} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3.5 py-2.5">
+                <p className="text-[10px] uppercase tracking-wide text-[var(--text-muted)] mb-0.5">Album</p>
+                <p className="text-sm font-medium truncate">{song.album}</p>
+              </div>
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3.5 py-2.5">
+                <p className="text-[10px] uppercase tracking-wide text-[var(--text-muted)] mb-0.5">Duration</p>
+                <p className="text-sm font-medium font-mono">{fmtTime(song.duration)}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   PLAYLISTS VIEW
+   ============================================================ */
+function SongTable({ songs, onOpen }) {
+  const { currentSong, playSong, favourites, toggleFavourite } = usePlayer();
+  return (
+    <div className="border border-[var(--border)] rounded-xl overflow-hidden">
+      <table className="w-full text-sm">
+        <thead className="bg-[var(--surface)] text-[var(--text-muted)] text-xs uppercase tracking-wide">
+          <tr>
+            <th className="text-left font-medium px-4 py-3 w-10">#</th>
+            <th className="text-left font-medium px-4 py-3">Title</th>
+            <th className="text-left font-medium px-4 py-3 hidden sm:table-cell">Album</th>
+            <th className="text-right font-medium px-4 py-3">Time</th>
+            <th className="px-4 py-3 w-10"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {songs.map((s, i) => {
+            const isActive = currentSong?.id === s.id;
+            return (
+              <tr key={s.id}
+                  onClick={() => onOpen(s)}
+                  className={`cursor-pointer border-t border-[var(--border)] hover:bg-[var(--surface)] ${isActive ? "bg-[var(--surface)]" : ""}`}>
+                <td className="px-4 py-3 text-[var(--text-muted)]">{isActive ? <div className="eq"><span/><span/><span/></div> : i + 1}</td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img src={s.cover} className="w-9 h-9 rounded object-cover shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{s.title}</p>
+                      <p className="text-xs text-[var(--text-muted)] truncate">{s.artist}</p>
+                    </div>
+                  </div>
+                </td>
+                <td className="px-4 py-3 text-[var(--text-muted)] hidden sm:table-cell truncate">{s.album}</td>
+                <td className="px-4 py-3 text-right font-mono text-[var(--text-muted)]">{fmtTime(s.duration)}</td>
+                <td className="px-4 py-3 text-right">
+                  <button onClick={(e) => { e.stopPropagation(); toggleFavourite(s.id); }}
+                          className={favourites.has(s.id) ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}>
+                    <IconHeart className="w-4 h-4" filled={favourites.has(s.id)} />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function PlaylistsView({ onOpenSong }) {
+  const { playlists, songs } = useData();
+  const [selectedId, setSelectedId] = useState(null);
+  const selected = playlists.find((p) => p.id === selectedId) || null;
+
+  if (selected) {
+    const playlistSongs = songs.filter((s) => selected.songIds.includes(s.id));
+    return (
+      <section>
+        <button onClick={() => setSelectedId(null)} className="text-sm text-[var(--text-muted)] hover:text-[var(--text)] mb-4">&larr; Back to playlists</button>
+        <div className="flex items-center gap-4 mb-6">
+          <img src={selected.cover || "https://picsum.photos/seed/plc/500/500"} className="w-20 h-20 rounded-xl object-cover" />
+          <div>
+            <p className="text-xs uppercase tracking-wide text-[var(--text-muted)]">Playlist</p>
+            <h2 className="font-display font-bold text-2xl">{selected.name}</h2>
+            <p className="text-sm text-[var(--text-muted)]">{playlistSongs.length} songs</p>
+          </div>
+        </div>
+        <SongTable songs={playlistSongs} onOpen={onOpenSong} />
+      </section>
+    );
+  }
+
+  if (playlists.length === 0) {
+    return (
+      <section>
+        <h2 className="font-display font-semibold text-xl mb-4">Your Playlists</h2>
+        <p className="text-sm text-[var(--text-muted)]">No playlists yet — create one from the admin dashboard at <code>/admin</code>.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section>
+      <h2 className="font-display font-semibold text-xl mb-4">Your Playlists</h2>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
+        {playlists.map((p) => (
+          <div key={p.id} onClick={() => setSelectedId(p.id)} className="cursor-pointer group">
+            <div className="rounded-xl overflow-hidden aspect-square bg-[var(--surface-2)]">
+              <img src={p.cover || "https://picsum.photos/seed/plc/500/500"} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+            </div>
+            <p className="mt-2.5 font-medium text-sm truncate">{p.name}</p>
+            <p className="text-xs text-[var(--text-muted)]">{p.songIds.length} songs</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ============================================================
+   SETTINGS VIEW
+   ============================================================ */
+function SettingsView() {
+  const { volume, setVolume } = usePlayer();
+  const [notifications, setNotifications] = useState(true);
+
+  return (
+    <section className="max-w-xl">
+      <h2 className="font-display font-semibold text-xl mb-6">Settings</h2>
+
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 mb-4">
+        <label className="text-sm font-medium block mb-3">Master volume</label>
+        <div className="flex items-center gap-3">
+          <IconVolume className="w-4 h-4 text-[var(--text-muted)]" />
+          <input type="range" min="0" max="100" value={volume}
+                 onChange={(e) => setVolume(Number(e.target.value))}
+                 className="slider flex-1" />
+          <span className="font-mono text-xs text-[var(--text-muted)] w-8 text-right">{volume}%</span>
+        </div>
+      </div>
+
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex items-center justify-between">
+        <div>
+          <p className="text-sm font-medium">Enable Push Notifications</p>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5">Get alerted when a new song is added to RT VIBES.</p>
+        </div>
+        {/* Phase 2 note: persist this flag per-user via PATCH /api/users/me/settings,
+            and the backend "new song" trigger will check it before notifying. */}
+        <div className={`toggle-track ${notifications ? "on" : ""}`} onClick={() => setNotifications((n) => !n)}>
+          <div className="toggle-thumb" />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ============================================================
+   HOME VIEW
+   ============================================================ */
+function HomeView({ search, onOpenSong }) {
+  const { songs, loading, error } = useData();
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return songs;
+    return songs.filter((s) =>
+      s.title.toLowerCase().includes(q) ||
+      s.artist.toLowerCase().includes(q) ||
+      s.album.toLowerCase().includes(q)
+    );
+  }, [search, songs]);
+
+  if (loading) {
+    return <p className="text-sm text-[var(--text-muted)]">Loading your library...</p>;
+  }
+  if (error) {
+    return <p className="text-sm text-[var(--gold)]">{error}</p>;
+  }
+  if (songs.length === 0) {
+    return (
+      <div>
+        <h2 className="font-display font-semibold text-xl mb-2">Trending Now</h2>
+        <p className="text-sm text-[var(--text-muted)]">No songs yet — add your first track from the admin dashboard at <code>/admin</code>.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <SongGrid heading={search ? `Results for "${search}"` : "Trending Now"} songs={filtered} onOpen={onOpenSong} />
+    </div>
+  );
+}
+
+/* ============================================================
+   LANGUAGE VIEWS — Hindi / Marathi / Tanu's Fav (Telugu)
+   Songs are sorted into these automatically based on the
+   "language" tag set on each track from /admin. Home, Playlists,
+   and Favourites are unaffected and always show everything.
+   ============================================================ */
+function LanguageView({ language, heading, emptyNote, onOpenSong }) {
+  const { songs, loading, error } = useData();
+  const filtered = useMemo(
+    () => songs.filter((s) => (s.language || "").toLowerCase() === language),
+    [songs, language]
+  );
+
+  if (loading) {
+    return <p className="text-sm text-[var(--text-muted)]">Loading your library...</p>;
+  }
+  if (error) {
+    return <p className="text-sm text-[var(--gold)]">{error}</p>;
+  }
+  if (filtered.length === 0) {
+    return (
+      <div>
+        <h2 className="font-display font-semibold text-xl mb-2">{heading}</h2>
+        <p className="text-sm text-[var(--text-muted)]">{emptyNote}</p>
+      </div>
+    );
+  }
+  return <SongGrid heading={heading} songs={filtered} onOpen={onOpenSong} />;
+}
+
+/* ============================================================
+   FAVOURITES VIEW
+   ============================================================ */
+function FavouritesView({ onOpenSong }) {
+  const { favourites } = usePlayer();
+  const { songs } = useData();
+  const filtered = songs.filter((s) => favourites.has(s.id));
+  return <SongGrid heading="Your Favourites" songs={filtered} onOpen={onOpenSong} />;
+}
+
+/* ============================================================
+   BOTTOM PLAYER (persistent across all views)
+   ============================================================ */
+function BottomPlayer() {
+  const {
+    currentSong, isPlaying, progress, volume, shuffle, repeat, favourites,
+    togglePlay, playNext, playPrev, seekTo, setVolume, setShuffle, setRepeat, toggleFavourite,
+  } = usePlayer();
+  const seekRef = useRef(null);
+
+  const handleSeekClick = (e) => {
+    if (!currentSong || !seekRef.current) return;
+    const rect = seekRef.current.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / rect.width;
+    seekTo(ratio * currentSong.duration);
+  };
+
+  const pct = currentSong ? (progress / currentSong.duration) * 100 : 0;
+  const isFav = currentSong && favourites.has(currentSong.id);
+
+  return (
+    <footer className="fixed bottom-0 inset-x-0 z-40 bg-[var(--surface)] border-t border-[var(--border)]">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-20 flex items-center gap-2 sm:gap-4">
+
+        {/* Now playing */}
+        <div className="flex items-center gap-2 sm:gap-3 w-24 sm:w-48 md:w-64 min-w-0 shrink-0">
+          {currentSong ? (
+            <>
+              <img src={currentSong.cover} className="w-10 h-10 sm:w-12 sm:h-12 rounded-lg object-cover shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium truncate">{currentSong.title}</p>
+                <p className="text-xs text-[var(--text-muted)] truncate hidden sm:block">{currentSong.artist}</p>
+              </div>
+              <button onClick={() => toggleFavourite(currentSong.id)} className={`hidden sm:block ml-1 ${isFav ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}>
+                <IconHeart className="w-4 h-4" filled={isFav} />
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-[var(--text-muted)] truncate">No track</p>
+          )}
+        </div>
+
+        {/* Transport + seek */}
+        <div className="flex-1 flex flex-col items-center gap-1 sm:gap-1.5 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-4">
+            <button onClick={() => setShuffle((s) => !s)} className={`hidden sm:inline-flex ${shuffle ? "text-[var(--gold)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"}`} aria-label="Shuffle">
+              <IconShuffle className="w-4 h-4" />
+            </button>
+            <button onClick={playPrev} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Previous">
+              <IconSkipBack className="w-5 h-5" filled />
+            </button>
+            <button onClick={togglePlay} disabled={!currentSong}
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[var(--text)] text-black flex items-center justify-center disabled:opacity-40 shrink-0">
+              {isPlaying ? <IconPause className="w-4 h-4" filled /> : <IconPlay className="w-4 h-4" filled />}
+            </button>
+            <button onClick={playNext} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Next">
+              <IconSkipFwd className="w-5 h-5" filled />
+            </button>
+            <button onClick={() => setRepeat((r) => !r)} className={`hidden sm:inline-flex ${repeat ? "text-[var(--gold)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"}`} aria-label="Repeat">
+              <IconRepeat className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="w-full max-w-xl flex items-center gap-1.5 sm:gap-2">
+            <span className="font-mono text-[9px] sm:text-[10px] text-[var(--text-muted)] w-8 sm:w-10 text-right shrink-0">{fmtTime(progress)}</span>
+            <div ref={seekRef} onClick={handleSeekClick} className="seek-track flex-1">
+              <div className="seek-fill" style={{ width: `${pct}%` }} />
+              <div className="seek-handle" style={{ left: `${pct}%` }} />
+            </div>
+            <span className="font-mono text-[9px] sm:text-[10px] text-[var(--text-muted)] w-8 sm:w-10 shrink-0">{fmtTime(currentSong?.duration || 0)}</span>
+          </div>
+        </div>
+
+        {/* Volume */}
+        <div className="hidden md:flex items-center gap-2 w-32 shrink-0">
+          <IconVolume className="w-4 h-4 text-[var(--text-muted)]" />
+          <input type="range" min="0" max="100" value={volume}
+                 onChange={(e) => setVolume(Number(e.target.value))}
+                 className="slider flex-1" />
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+/* ============================================================
+   CHAT WIDGET — real chat between the two of you, synced live
+   through Firebase Realtime Database (messages, presence, typing,
+   and the shared theme). No simulated replies of any kind.
+   ============================================================ */
+function ChatWidget() {
+  const [open, setOpen] = useState(false);
+  const [me, setMe] = useState(null); // "u1" | "u2" — who is on this device
+  const [messages, setMessages] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [themeId, setThemeId] = useState(CHAT_THEMES[0].id);
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [presence, setPresence] = useState({});
+  const [typing, setTyping] = useState({});
+  const [unread, setUnread] = useState(0);
+  const [, forceTick] = useState(0);
+  const scrollRef = useRef(null);
+  const panelRef = useRef(null);
+  const prevCountRef = useRef(0);
+
+  const other = PEOPLE.find((p) => p.id !== me) || PEOPLE[1];
+  const theme = CHAT_THEMES.find((t) => t.id === themeId) || CHAT_THEMES[0];
+  const grad = `linear-gradient(135deg, ${theme.grad[0]}, ${theme.grad[1]})`;
+  const otherOnline = !!(presence[other.id] && presence[other.id].online);
+  const otherLastActive = (presence[other.id] && presence[other.id].lastActive) || Date.now();
+  const otherTyping = !!typing[other.id];
+
+  // --- Messages, theme, and presence: all live, all real ---
+  useEffect(() => {
+    if (!chatDB) return;
+    const msgsRef = chatDB.ref("messages").orderByChild("time").limitToLast(200);
+    const onMsgs = (snap) => {
+      const val = snap.val() || {};
+      const arr = Object.keys(val).map((k) => ({ key: k, ...val[k] })).sort((a, b) => (a.time || 0) - (b.time || 0));
+      setMessages(arr);
+    };
+    msgsRef.on("value", onMsgs);
+
+    const themeRef = chatDB.ref("chatTheme");
+    const onTheme = (snap) => { if (snap.val()) setThemeId(snap.val()); };
+    themeRef.on("value", onTheme);
+
+    const presenceRef = chatDB.ref("presence");
+    const onPresence = (snap) => setPresence(snap.val() || {});
+    presenceRef.on("value", onPresence);
+
+    const typingRef = chatDB.ref("typing");
+    const onTyping = (snap) => setTyping(snap.val() || {});
+    typingRef.on("value", onTyping);
+
+    return () => {
+      msgsRef.off("value", onMsgs);
+      themeRef.off("value", onTheme);
+      presenceRef.off("value", onPresence);
+      typingRef.off("value", onTyping);
+    };
+  }, []);
+
+  // --- This device announces its own presence once an identity is picked ---
+  useEffect(() => {
+    if (!chatDB || !me) return;
+    const myRef = chatDB.ref(`presence/${me}`);
+    const connectedRef = chatDB.ref(".info/connected");
+    const onConnected = (snap) => {
+      if (snap.val() === true) {
+        myRef.onDisconnect().update({ online: false, lastActive: firebase.database.ServerValue.TIMESTAMP });
+        myRef.update({ online: true, lastActive: firebase.database.ServerValue.TIMESTAMP });
+      }
+    };
+    connectedRef.on("value", onConnected);
+    return () => {
+      connectedRef.off("value", onConnected);
+      myRef.update({ online: false, lastActive: firebase.database.ServerValue.TIMESTAMP });
+    };
+  }, [me]);
+
+  // --- Typing indicator: real, driven by the other person's actual input ---
+  useEffect(() => {
+    if (!chatDB || !me) return;
+    const myTypingRef = chatDB.ref(`typing/${me}`);
+    if (draft) {
+      myTypingRef.set(true);
+      const t = setTimeout(() => myTypingRef.set(false), 2000);
+      return () => clearTimeout(t);
+    }
+    myTypingRef.set(false);
+  }, [draft, me]);
+
+  // Re-render every 30s so "Active Xm ago" stays fresh
+  useEffect(() => {
+    const id = setInterval(() => forceTick((t) => t + 1), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages, otherTyping, open]);
+
+  // Unread badge only counts real incoming messages from the other person
+  useEffect(() => {
+    if (messages.length > prevCountRef.current) {
+      const newOnes = messages.slice(prevCountRef.current);
+      const fromOther = newOnes.filter((m) => m.from === other.id);
+      if (!open && fromOther.length) setUnread((u) => u + fromOther.length);
+    }
+    prevCountRef.current = messages.length;
+  }, [messages, open, other.id]);
+
+  // Close the chat when tapping/clicking anywhere outside the panel
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e) => {
+      if (panelRef.current && !panelRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+    };
+  }, [open]);
+
+  const handleToggle = () => {
+    setOpen((o) => !o);
+    if (!open) setUnread(0);
+  };
+
+  const sendMessage = () => {
+    const text = draft.trim();
+    if (!text || !me || !chatDB) return;
+    chatDB.ref("messages").push({ from: me, text, time: firebase.database.ServerValue.TIMESTAMP });
+    setDraft("");
+  };
+
+  const chooseTheme = (id) => {
+    setShowThemePicker(false);
+    if (chatDB) chatDB.ref("chatTheme").set(id);
+    else setThemeId(id);
+  };
+
+  return (
+    <>
+      {/* Floating launcher */}
+      {!open && (
+        <button
+          onClick={handleToggle}
+          aria-label="Open chat"
+          className="fab-pop fixed bottom-24 right-4 sm:bottom-28 sm:right-6 z-50 w-14 h-14 rounded-full
+                     flex items-center justify-center shadow-[0_8px_30px_-8px_rgba(0,0,0,0.6)] text-white"
+          style={{ background: grad }}
+        >
+          <IconChat className="w-6 h-6" filled />
+          {otherOnline && <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#2ED573] border-2 border-[var(--bg)]" />}
+          {unread > 0 && (
+            <span className="absolute -bottom-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF3B5C] text-white
+                              text-[10px] font-mono font-medium flex items-center justify-center border-2 border-[var(--bg)]">
+              {unread}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Chat panel */}
+      {open && (
+        <div
+          ref={panelRef}
+          className="chat-panel-in fixed inset-0 sm:inset-auto sm:bottom-28 sm:right-6 z-50
+                     sm:w-96 sm:h-[600px] flex flex-col bg-[var(--surface)] sm:rounded-2xl
+                     sm:border sm:border-[var(--border)] overflow-hidden shadow-2xl"
+        >
+          {/* Header */}
+          <div style={{ background: grad }} className="px-3.5 py-3 flex items-center gap-3 shrink-0">
+            <button onClick={() => setOpen(false)} className="sm:hidden text-white/90 hover:text-white shrink-0" aria-label="Back">
+              <IconChevronLeft className="w-5 h-5" />
+            </button>
+            <div className="relative shrink-0">
+              <div className="w-10 h-10 rounded-full flex items-center justify-center font-display font-bold text-white text-sm"
+                   style={{ background: "rgba(255,255,255,0.28)" }}>
+                {other.name[0]}
+              </div>
+              {otherOnline && (
+                <span className="dot-pulse absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#2ED573] border-2 border-white/90" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-display font-semibold text-white text-sm truncate">{other.name}</p>
+              <p className="text-[11px] text-white/85 flex items-center gap-1.5">
+                {!FIREBASE_READY ? (
+                  "Not connected yet"
+                ) : otherTyping ? (
+                  "typing..."
+                ) : otherOnline ? (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2ED573]" />
+                    Active now
+                  </>
+                ) : (
+                  `Active ${formatLastActive(otherLastActive)}`
+                )}
+              </p>
+            </div>
+            {me && (
+              <button
+                onClick={() => setMe(null)}
+                className="hidden sm:block text-[10px] text-white/75 hover:text-white shrink-0 underline underline-offset-2"
+              >
+                switch
+              </button>
+            )}
+            <button
+              onClick={() => setShowThemePicker((s) => !s)}
+              className="text-white/90 hover:text-white p-1.5 rounded-full hover:bg-white/15 shrink-0"
+              aria-label="Chat theme"
+            >
+              <IconPalette className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              onClick={() => setOpen(false)}
+              className="hidden sm:inline-flex text-white/90 hover:text-white p-1.5 rounded-full hover:bg-white/15 shrink-0"
+              aria-label="Close chat"
+            >
+              <IconX className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Theme picker */}
+          {showThemePicker && (
+            <div className="border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 shrink-0">
+              <p className="text-xs text-[var(--text-muted)] mb-2.5">
+                Chat theme — pick one now, either of you can switch it later and it stays synced
+              </p>
+              <div className="flex flex-wrap gap-2.5">
+                {CHAT_THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => chooseTheme(t.id)}
+                    title={t.name}
+                    aria-label={t.name}
+                    className={`w-8 h-8 rounded-full transition-transform hover:scale-110 ${
+                      t.id === themeId ? "ring-2 ring-offset-2 ring-offset-[var(--surface-2)] ring-[var(--text)]" : ""
+                    }`}
+                    style={{ background: `linear-gradient(135deg, ${t.grad[0]}, ${t.grad[1]})` }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Not connected to Firebase yet */}
+          {!FIREBASE_READY && (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <IconChat className="w-8 h-8 text-[var(--text-muted)]" />
+              <p className="font-display font-semibold text-base">Connect Firebase to go live</p>
+              <p className="text-xs text-[var(--text-muted)] max-w-[240px]">
+                This chatbox is wired up and ready — it just needs your free Firebase project's
+                config pasted into FIREBASE_CONFIG near the top of the script. See the setup
+                comment right above it.
+              </p>
+            </div>
+          )}
+
+          {/* Identity gate — pick who you are on this device */}
+          {FIREBASE_READY && !me && (
+            <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
+              <p className="font-display font-semibold text-lg">Who's chatting?</p>
+              <p className="text-sm text-[var(--text-muted)] -mt-2">Pick your name on this device — it only takes one tap.</p>
+              <div className="flex gap-3">
+                {PEOPLE.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => setMe(p.id)}
+                    className="px-5 py-2.5 rounded-full font-medium text-sm text-white hover:opacity-90 active:scale-95 transition-transform"
+                    style={{ background: grad }}
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Messages + composer */}
+          {FIREBASE_READY && me && (
+            <>
+              <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-4 space-y-3">
+                {messages.length === 0 && (
+                  <p className="text-center text-xs text-[var(--text-muted)] mt-8">
+                    No messages yet — say hi 👋
+                  </p>
+                )}
+                {messages.map((m) => (
+                  <div key={m.key} className={`chat-bubble-in flex ${m.from === me ? "justify-end" : "justify-start"}`}>
+                    <div className="max-w-[76%]">
+                      <div
+                        className={`px-3.5 py-2 rounded-2xl text-sm leading-snug break-words ${
+                          m.from === me ? "rounded-br-md text-white" : "rounded-bl-md text-[var(--text)] bg-[var(--surface-2)]"
+                        }`}
+                        style={m.from === me ? { background: grad } : {}}
+                      >
+                        {m.text}
+                      </div>
+                      <p className={`font-mono text-[10px] text-[var(--text-muted)] mt-1 ${m.from === me ? "text-right" : "text-left"}`}>
+                        {m.time ? fmtClock(m.time) : "sending..."}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+                {otherTyping && (
+                  <div className="chat-bubble-in flex justify-start">
+                    <div className="px-3.5 py-3 rounded-2xl rounded-bl-md bg-[var(--surface-2)] flex items-center gap-1">
+                      <span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-[var(--border)] px-3 py-2.5 flex items-center gap-2 shrink-0">
+                <input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") sendMessage(); }}
+                  placeholder="Message..."
+                  className="flex-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-full px-4 py-2 text-sm
+                             placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
+                />
+                <button
+                  onClick={sendMessage}
+                  disabled={!draft.trim()}
+                  aria-label="Send"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-white disabled:opacity-40 shrink-0
+                             hover:opacity-90 active:scale-95 transition-transform"
+                  style={{ background: grad }}
+                >
+                  <IconSend className="w-4 h-4" filled />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ============================================================
+   APP ROOT
+   ============================================================ */
+function App() {
+  const [view, setView] = useState("home");
+  const [search, setSearch] = useState("");
+  const [modalSong, setModalSong] = useState(null);
+
+  return (
+    <DataProvider>
+      <PlayerProvider>
+        <NavBar view={view} setView={setView} search={search} setSearch={setSearch} />
+        <main className="pt-20 sm:pt-24 pb-28 px-4 sm:px-6 max-w-7xl mx-auto min-h-screen">
+          {view === "home" && <HomeView search={search} onOpenSong={setModalSong} />}
+          {view === "hindi" && (
+            <LanguageView
+              language="hindi"
+              heading="Hindi"
+              emptyNote="No Hindi tracks yet — tag a song's language as Hindi from the admin dashboard at /admin and it'll show up here."
+              onOpenSong={setModalSong}
+            />
+          )}
+          {view === "marathi" && (
+            <LanguageView
+              language="marathi"
+              heading="Marathi"
+              emptyNote="No Marathi tracks yet — tag a song's language as Marathi from the admin dashboard at /admin and it'll show up here."
+              onOpenSong={setModalSong}
+            />
+          )}
+          {view === "telugu" && (
+            <LanguageView
+              language="telugu"
+              heading="Tanu's Fav"
+              emptyNote="No Telugu tracks yet — tag a song's language as Telugu from the admin dashboard at /admin and it'll land in Tanu's Fav."
+              onOpenSong={setModalSong}
+            />
+          )}
+          {view === "playlists" && <PlaylistsView onOpenSong={setModalSong} />}
+          {view === "favourites" && <FavouritesView onOpenSong={setModalSong} />}
+          {view === "settings" && <SettingsView />}
+        </main>
+        <SongModal song={modalSong} onClose={() => setModalSong(null)} />
+        <BottomPlayer />
+        <ChatWidget />
+      </PlayerProvider>
+    </DataProvider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
