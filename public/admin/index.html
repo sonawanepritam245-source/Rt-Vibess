@@ -115,6 +115,7 @@ async function api(path, options = {}) {
     if (res.status === 401) {
       localStorage.removeItem("rtvibes_admin_token");
       localStorage.removeItem("rtvibes_admin_refresh");
+      window.dispatchEvent(new Event("rtvibes:auth-expired"));
     }
     throw new Error((data && data.error) || `Request failed (${res.status})`);
   }
@@ -979,6 +980,15 @@ function App() {
     // the first real API call catch an expired/invalid one.
     setUsername("Admin");
     setStatus("in");
+  }, []);
+
+  // If any API call ever fully loses auth (expired refresh token, revoked
+  // session, etc.), snap straight back to the login screen instead of
+  // leaving the dashboard open with no valid session behind it.
+  useEffect(() => {
+    const onExpired = () => setStatus("out");
+    window.addEventListener("rtvibes:auth-expired", onExpired);
+    return () => window.removeEventListener("rtvibes:auth-expired", onExpired);
   }, []);
 
   if (status === "checking") {
