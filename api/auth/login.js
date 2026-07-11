@@ -21,6 +21,7 @@ module.exports = async (req, res) => {
 
   return res.status(200).json({
     accessToken: data.session.access_token,
+    refreshToken: data.session.refresh_token,
     expiresAt: data.session.expires_at,
     user: { id: data.user.id, email: data.user.email },
   });
