@@ -334,6 +334,7 @@ function PlayerProvider({ children }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState(0);     // seconds
+  const [duration, setDuration] = useState(0);     // seconds — real length from the audio file itself
   const [volume, setVolume] = useState(70);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
@@ -357,6 +358,7 @@ function PlayerProvider({ children }) {
     audio.volume = volume / 100;
     audioRef.current = audio;
     const onTimeUpdate = () => setProgress(audio.currentTime);
+    const onLoadedMetadata = () => setDuration(audio.duration || 0);
     const onEnded = () => {
       if (repeatRef.current) {
         audio.currentTime = 0;
@@ -366,10 +368,12 @@ function PlayerProvider({ children }) {
       }
     };
     audio.addEventListener("timeupdate", onTimeUpdate);
+    audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("ended", onEnded);
     return () => {
       audio.pause();
       audio.removeEventListener("timeupdate", onTimeUpdate);
+      audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("ended", onEnded);
     };
   }, []);
@@ -387,6 +391,7 @@ function PlayerProvider({ children }) {
       audio.src = currentSong.audio;
       audio.currentTime = 0;
       setProgress(0);
+      setDuration(0);
     }
     if (isPlaying) audio.play().catch(() => {});
     // eslint-disable-next-line
@@ -427,7 +432,8 @@ function PlayerProvider({ children }) {
     setIsPlaying(true);
   };
   const seekTo = (seconds) => {
-    const clamped = Math.min(Math.max(0, seconds), currentSong?.duration || 0);
+    const maxDuration = duration || currentSong?.duration || 0;
+    const clamped = Math.min(Math.max(0, seconds), maxDuration);
     if (audioRef.current) audioRef.current.currentTime = clamped;
     setProgress(clamped);
   };
@@ -441,7 +447,7 @@ function PlayerProvider({ children }) {
 
   return (
     <PlayerContext.Provider value={{
-      queue, currentSong, isPlaying, progress, volume, shuffle, repeat, favourites,
+      queue, currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
       playSong, togglePlay, playNext, playPrev, seekTo,
       setVolume, setShuffle, setRepeat, toggleFavourite,
     }}>
@@ -923,19 +929,20 @@ function FavouritesView({ onOpenSong }) {
    ============================================================ */
 function BottomPlayer() {
   const {
-    currentSong, isPlaying, progress, volume, shuffle, repeat, favourites,
+    currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
     togglePlay, playNext, playPrev, seekTo, setVolume, setShuffle, setRepeat, toggleFavourite,
   } = usePlayer();
   const seekRef = useRef(null);
+  const totalDuration = duration || currentSong?.duration || 0;
 
   const handleSeekClick = (e) => {
-    if (!currentSong || !seekRef.current) return;
+    if (!currentSong || !seekRef.current || !totalDuration) return;
     const rect = seekRef.current.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
-    seekTo(ratio * currentSong.duration);
+    seekTo(ratio * totalDuration);
   };
 
-  const pct = currentSong ? (progress / currentSong.duration) * 100 : 0;
+  const pct = totalDuration ? (progress / totalDuration) * 100 : 0;
   const isFav = currentSong && favourites.has(currentSong.id);
 
   return (
@@ -986,7 +993,7 @@ function BottomPlayer() {
               <div className="seek-fill" style={{ width: `${pct}%` }} />
               <div className="seek-handle" style={{ left: `${pct}%` }} />
             </div>
-            <span className="font-mono text-[9px] sm:text-[10px] text-[var(--text-muted)] w-8 sm:w-10 shrink-0">{fmtTime(currentSong?.duration || 0)}</span>
+            <span className="font-mono text-[9px] sm:text-[10px] text-[var(--text-muted)] w-8 sm:w-10 shrink-0">{fmtTime(totalDuration)}</span>
           </div>
         </div>
 
