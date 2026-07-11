@@ -59,9 +59,33 @@
 const { useState, useEffect, useRef, useMemo, createContext, useContext } = React;
 
 /* ============================================================
-   API HELPER
+   API HELPER (with silent session auto-refresh)
    ============================================================ */
-async function api(path, options = {}) {
+let refreshInFlight = null; // avoids firing multiple refreshes at once
+
+async function refreshAdminSession() {
+  const refreshToken = localStorage.getItem("rtvibes_admin_refresh");
+  if (!refreshToken) return false;
+  if (!refreshInFlight) {
+    refreshInFlight = fetch("/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return false;
+        const data = await res.json();
+        localStorage.setItem("rtvibes_admin_token", data.accessToken);
+        localStorage.setItem("rtvibes_admin_refresh", data.refreshToken);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function rawRequest(path, options) {
   const token = localStorage.getItem("rtvibes_admin_token");
   const headers = { ...(options.headers || {}) };
   if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -72,7 +96,28 @@ async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers });
   let data = null;
   try { data = await res.json(); } catch (e) { /* no body */ }
-  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  return { res, data };
+}
+
+async function api(path, options = {}) {
+  let { res, data } = await rawRequest(path, options);
+
+  // Access token expired (normal after ~1hr) — silently refresh once and retry,
+  // instead of showing "session expired" for something the user shouldn't notice.
+  if (res.status === 401) {
+    const refreshed = await refreshAdminSession();
+    if (refreshed) {
+      ({ res, data } = await rawRequest(path, options));
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      localStorage.removeItem("rtvibes_admin_token");
+      localStorage.removeItem("rtvibes_admin_refresh");
+    }
+    throw new Error((data && data.error) || `Request failed (${res.status})`);
+  }
   return data;
 }
 
@@ -175,6 +220,7 @@ function LoginScreen({ onLoggedIn }) {
         return;
       }
       localStorage.setItem("rtvibes_admin_token", data.accessToken);
+      localStorage.setItem("rtvibes_admin_refresh", data.refreshToken);
       onLoggedIn(data.user.email);
     } catch (err) {
       setError("Something went wrong. Please try again.");
@@ -875,6 +921,7 @@ function Dashboard({ username, onLoggedOut }) {
 
   const logout = () => {
     localStorage.removeItem("rtvibes_admin_token");
+    localStorage.removeItem("rtvibes_admin_refresh");
     onLoggedOut();
   };
 
