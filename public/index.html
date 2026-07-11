@@ -172,6 +172,30 @@ const { useState, useEffect, useRef, useContext, createContext, useMemo } = Reac
 const DataContext = createContext(null);
 const useData = () => useContext(DataContext);
 
+// Shared helper: Rocky & Tanu both log in with the same admin account used at /admin.
+// The token is stored in localStorage under the same key /admin uses, so logging in
+// once on either page keeps you logged in on both.
+function getAdminToken() {
+  return localStorage.getItem("rtvibes_admin_token");
+}
+async function authFetch(url, options = {}) {
+  const token = getAdminToken();
+  const headers = { ...(options.headers || {}), Authorization: `Bearer ${token}` };
+  if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  return fetch(url, { ...options, headers });
+}
+async function adminLogin(email, password) {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Login failed.");
+  localStorage.setItem("rtvibes_admin_token", data.accessToken);
+  return data;
+}
+
 function DataProvider({ children }) {
   const [songs, setSongs] = useState([]);
   const [playlists, setPlaylists] = useState([]);
@@ -259,8 +283,8 @@ if (FIREBASE_READY) {
    these labels to whatever you two actually go by.
    ============================================================ */
 const PEOPLE = [
-  { id: "u1", name: "You" },
-  { id: "u2", name: "Her" },
+  { id: "u1", name: "Rocky" },
+  { id: "u2", name: "Tanu" },
 ];
 
 // Either of you can pick a theme from here and it stays synced for both,
@@ -319,6 +343,7 @@ const IconSend        = (p) => <Icon {...p} d="M3.5 12 20.5 4l-6 16-3.2-6.8L3.5 
 const IconChevronLeft = (p) => <Icon {...p} d="M15 5 8 12l7 7" />;
 const IconMusicNote    = (p) => <Icon {...p} d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />;
 const IconStar          = (p) => <Icon {...p} d="M12 3.2 14.7 9l6.3.6-4.7 4.2 1.4 6.2L12 16.9 6.3 20l1.4-6.2L3 9.6 9.3 9 12 3.2Z" />;
+const IconPlus          = (p) => <Icon {...p} d="M12 5v14M5 12h14" />;
 
 /* ============================================================
    GLOBAL PLAYER CONTEXT
@@ -631,7 +656,223 @@ function SongGrid({ songs, onOpen, heading }) {
 /* ============================================================
    SONG DETAILS MODAL
    ============================================================ */
+/* ============================================================
+   ADMIN LOGIN PROMPT (used inline when Rocky/Tanu try to create
+   or edit a playlist from the main site, not just /admin)
+   ============================================================ */
+function AdminLoginPrompt({ onLoggedIn, onCancel }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      await adminLogin(email, password);
+      onLoggedIn();
+    } catch (err) {
+      setError(err.message || "Login failed.");
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onCancel}>
+      <form
+        onSubmit={submit}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 w-full max-w-sm"
+      >
+        <h3 className="font-display font-semibold text-lg mb-1">Log in to continue</h3>
+        <p className="text-xs text-[var(--text-muted)] mb-4">
+          Creating or editing playlists needs your RT VIBES account (same login as /admin).
+        </p>
+        {error && <p className="text-xs text-[var(--gold)] mb-3">{error}</p>}
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Email</label>
+        <input
+          type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+          className="w-full bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm mb-4 focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
+          autoFocus required
+        />
+        <label className="text-xs font-medium text-[var(--text-muted)] block mb-1.5">Password</label>
+        <input
+          type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+          className="w-full bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm mb-5 focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
+          required
+        />
+        <div className="flex gap-2">
+          <button type="button" onClick={onCancel} className="flex-1 py-2 rounded-full text-sm border border-[var(--border)] hover:bg-[var(--surface-2)] transition-colors">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy} className="flex-1 py-2 rounded-full text-sm font-medium text-white bg-[var(--violet)] hover:opacity-90 disabled:opacity-50 transition-opacity">
+            {busy ? "Logging in..." : "Log in"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* ============================================================
+   CREATE PLAYLIST MODAL
+   ============================================================ */
+function CreatePlaylistModal({ onClose, onCreated }) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [needsLogin, setNeedsLogin] = useState(!getAdminToken());
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setError("");
+    setBusy(true);
+    try {
+      const res = await authFetch("/api/playlists", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      if (res.status === 401) { setNeedsLogin(true); setBusy(false); return; }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Couldn't create playlist.");
+      onCreated(data);
+    } catch (err) {
+      setError(err.message || "Something went wrong.");
+    }
+    setBusy(false);
+  };
+
+  if (needsLogin) {
+    return <AdminLoginPrompt onLoggedIn={() => setNeedsLogin(false)} onCancel={onClose} />;
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <form
+        onSubmit={submit}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 w-full max-w-sm"
+      >
+        <h3 className="font-display font-semibold text-lg mb-4">New playlist</h3>
+        {error && <p className="text-xs text-[var(--gold)] mb-3">{error}</p>}
+        <input
+          type="text" value={name} onChange={(e) => setName(e.target.value)}
+          placeholder="Playlist name"
+          className="w-full bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm mb-5 focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
+          autoFocus
+        />
+        <div className="flex gap-2">
+          <button type="button" onClick={onClose} className="flex-1 py-2 rounded-full text-sm border border-[var(--border)] hover:bg-[var(--surface-2)] transition-colors">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy || !name.trim()} className="flex-1 py-2 rounded-full text-sm font-medium text-white bg-[var(--violet)] hover:opacity-90 disabled:opacity-50 transition-opacity">
+            {busy ? "Creating..." : "Create"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* ============================================================
+   ADD TO PLAYLIST MODAL (from a song's card / modal)
+   ============================================================ */
+function AddToPlaylistModal({ song, onClose }) {
+  const { playlists, refresh } = useData();
+  const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [needsLogin, setNeedsLogin] = useState(!getAdminToken());
+
+  const addTo = async (playlistId) => {
+    setError("");
+    setBusyId(playlistId);
+    try {
+      const res = await authFetch(`/api/playlists/${playlistId}/songs`, {
+        method: "POST",
+        body: JSON.stringify({ songId: song.id }),
+      });
+      if (res.status === 401) { setNeedsLogin(true); setBusyId(null); return; }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Couldn't add song.");
+      await refresh();
+    } catch (err) {
+      setError(err.message || "Something went wrong.");
+    }
+    setBusyId(null);
+  };
+
+  if (needsLogin) {
+    return <AdminLoginPrompt onLoggedIn={() => setNeedsLogin(false)} onCancel={onClose} />;
+  }
+
+  if (showCreate) {
+    return (
+      <CreatePlaylistModal
+        onClose={() => setShowCreate(false)}
+        onCreated={async (newPlaylist) => {
+          setShowCreate(false);
+          await refresh();
+          addTo(newPlaylist.id);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 w-full max-w-sm max-h-[70vh] flex flex-col"
+      >
+        <h3 className="font-display font-semibold text-lg mb-1">Add to playlist</h3>
+        <p className="text-xs text-[var(--text-muted)] mb-4 truncate">{song.title} · {song.artist}</p>
+        {error && <p className="text-xs text-[var(--gold)] mb-3">{error}</p>}
+
+        <button
+          onClick={() => setShowCreate(true)}
+          className="mb-3 flex items-center gap-2 text-sm font-medium text-[var(--violet)] hover:opacity-80 transition-opacity shrink-0"
+        >
+          <IconPlus className="w-4 h-4" /> Create new playlist
+        </button>
+
+        <div className="flex-1 overflow-y-auto space-y-1.5 -mx-1 px-1">
+          {playlists.length === 0 && (
+            <p className="text-xs text-[var(--text-muted)]">No playlists yet — create one above.</p>
+          )}
+          {playlists.map((p) => {
+            const already = p.songIds.includes(song.id);
+            return (
+              <button
+                key={p.id}
+                onClick={() => !already && addTo(p.id)}
+                disabled={already || busyId === p.id}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm text-left transition-colors
+                  ${already ? "text-[var(--text-muted)]" : "hover:bg-[var(--surface-2)]"}`}
+              >
+                <span className="truncate">{p.name}</span>
+                <span className="text-xs shrink-0 ml-2 text-[var(--text-muted)]">
+                  {busyId === p.id ? "Adding..." : already ? "Added ✓" : `${p.songIds.length} songs`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button onClick={onClose} className="mt-4 py-2 rounded-full text-sm border border-[var(--border)] hover:bg-[var(--surface-2)] transition-colors shrink-0">
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
+
+
 function SongModal({ song, onClose }) {
+  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const { playSong, currentSong, isPlaying, togglePlay, favourites, toggleFavourite } = usePlayer();
   if (!song) return null;
   const isActive = currentSong?.id === song.id;
@@ -690,6 +931,13 @@ function SongModal({ song, onClose }) {
               >
                 <IconHeart className="w-4 h-4" filled={isFav} />
               </button>
+              <button
+                onClick={() => setShowAddToPlaylist(true)}
+                className="w-10 h-10 rounded-full border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+                aria-label="Add to playlist"
+              >
+                <IconPlus className="w-4 h-4" />
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -705,6 +953,9 @@ function SongModal({ song, onClose }) {
           </div>
         </div>
       </div>
+      {showAddToPlaylist && (
+        <AddToPlaylistModal song={song} onClose={() => setShowAddToPlaylist(false)} />
+      )}
     </div>
   );
 }
@@ -763,6 +1014,7 @@ function SongTable({ songs, onOpen }) {
 function PlaylistsView({ onOpenSong }) {
   const { playlists, songs } = useData();
   const [selectedId, setSelectedId] = useState(null);
+  const [showCreate, setShowCreate] = useState(false);
   const selected = playlists.find((p) => p.id === selectedId) || null;
 
   if (selected) {
@@ -778,7 +1030,13 @@ function PlaylistsView({ onOpenSong }) {
             <p className="text-sm text-[var(--text-muted)]">{playlistSongs.length} songs</p>
           </div>
         </div>
-        <SongTable songs={playlistSongs} onOpen={onOpenSong} />
+        {playlistSongs.length === 0 ? (
+          <p className="text-sm text-[var(--text-muted)]">
+            No songs in this playlist yet — open any song and tap "Add to playlist" to add it here.
+          </p>
+        ) : (
+          <SongTable songs={playlistSongs} onOpen={onOpenSong} />
+        )}
       </section>
     );
   }
@@ -786,15 +1044,37 @@ function PlaylistsView({ onOpenSong }) {
   if (playlists.length === 0) {
     return (
       <section>
-        <h2 className="font-display font-semibold text-xl mb-4">Your Playlists</h2>
-        <p className="text-sm text-[var(--text-muted)]">No playlists yet — create one from the admin dashboard at <code>/admin</code>.</p>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="font-display font-semibold text-xl">Your Playlists</h2>
+          <button
+            onClick={() => setShowCreate(true)}
+            className="flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-full bg-[var(--violet)] text-white hover:opacity-90 transition-opacity"
+          >
+            <IconPlus className="w-4 h-4" /> New Playlist
+          </button>
+        </div>
+        <p className="text-sm text-[var(--text-muted)]">No playlists yet — create one above, or from the admin dashboard at <code>/admin</code>.</p>
+        {showCreate && (
+          <CreatePlaylistModal
+            onClose={() => setShowCreate(false)}
+            onCreated={() => setShowCreate(false)}
+          />
+        )}
       </section>
     );
   }
 
   return (
     <section>
-      <h2 className="font-display font-semibold text-xl mb-4">Your Playlists</h2>
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="font-display font-semibold text-xl">Your Playlists</h2>
+        <button
+          onClick={() => setShowCreate(true)}
+          className="flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-full bg-[var(--violet)] text-white hover:opacity-90 transition-opacity"
+        >
+          <IconPlus className="w-4 h-4" /> New Playlist
+        </button>
+      </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
         {playlists.map((p) => (
           <div key={p.id} onClick={() => setSelectedId(p.id)} className="cursor-pointer group">
@@ -806,6 +1086,12 @@ function PlaylistsView({ onOpenSong }) {
           </div>
         ))}
       </div>
+      {showCreate && (
+        <CreatePlaylistModal
+          onClose={() => setShowCreate(false)}
+          onCreated={() => setShowCreate(false)}
+        />
+      )}
     </section>
   );
 }
