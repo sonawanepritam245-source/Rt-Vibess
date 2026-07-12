@@ -172,6 +172,28 @@ const { useState, useEffect, useRef, useContext, createContext, useMemo } = Reac
 const DataContext = createContext(null);
 const useData = () => useContext(DataContext);
 
+/* ============================================================
+   IDENTITY — shared "who is this device" (Rocky / Tanu), persisted
+   so both the chat and the synced "Listen Together" player know
+   who's who without asking every time.
+   ============================================================ */
+const IdentityContext = createContext(null);
+const useIdentity = () => useContext(IdentityContext);
+
+function IdentityProvider({ children }) {
+  const [me, setMeState] = useState(() => localStorage.getItem("rtvibes_identity") || null);
+  const setMe = (id) => {
+    if (id) localStorage.setItem("rtvibes_identity", id);
+    else localStorage.removeItem("rtvibes_identity");
+    setMeState(id);
+  };
+  return (
+    <IdentityContext.Provider value={{ me, setMe }}>
+      {children}
+    </IdentityContext.Provider>
+  );
+}
+
 // Shared helper: Rocky & Tanu both log in with the same admin account used at /admin.
 // The token is stored in localStorage under the same key /admin uses, so logging in
 // once on either page keeps you logged in on both.
@@ -332,6 +354,7 @@ const IconSkipFwd    = (p) => <Icon {...p} d="M5 5v14l9-7-9-7Zm10 0v14l9-7-9-7Z"
 const IconSkipBack   = (p) => <Icon {...p} d="M19 5v14l-9-7 9-7ZM9 5v14L0 12l9-7Z" viewBox="0 0 19 19" />;
 const IconShuffle    = (p) => <Icon {...p} d="M3 6h3.5L15 17h3M3 18h3.5l1.6-2.1M21 6h-3l-1.9 2.5M18 4l3 2-3 2M18 16l3 2-3 2" />;
 const IconRepeat     = (p) => <Icon {...p} d="M4 7h13l-2.5-2.5M20 17H7l2.5 2.5M4 7v6a3 3 0 0 0 3 3h2M20 17v-6a3 3 0 0 0-3-3h-2" />;
+const IconLink       = (p) => <Icon {...p} d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.5 4.5 M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L12.5 19.5" />;
 const IconVolume     = (p) => <Icon {...p} d="M4 9v6h4l5 5V4L8 9H4Zm12.5 1a4 4 0 0 1 0 4" />;
 const IconX          = (p) => <Icon {...p} d="M6 6l12 12M18 6 6 18" />;
 const IconHome        = (p) => <Icon {...p} d="M4 11.5 12 4l8 7.5M6 10v9h12v-9" />;
@@ -355,6 +378,7 @@ const usePlayer = () => useContext(PlayerContext);
 
 function PlayerProvider({ children }) {
   const { songs } = useData();
+  const { me } = useIdentity();
   const [queue, setQueue] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -364,9 +388,23 @@ function PlayerProvider({ children }) {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [favourites, setFavourites] = useState(new Set());
+  const [listenTogether, setListenTogetherState] = useState(() => localStorage.getItem("rtvibes_listen_together") === "1");
   const audioRef = useRef(null);
 
   const currentSong = queue[currentIndex] || null;
+  const partner = me ? PEOPLE.find((p) => p.id !== me) : null;
+
+  // Refs mirroring the latest state, so long-lived listeners/callbacks
+  // (Firebase, the "ended" event) never act on stale closures.
+  const meRef = useRef(me);
+  useEffect(() => { meRef.current = me; }, [me]);
+  const queueRef = useRef(queue);
+  useEffect(() => { queueRef.current = queue; }, [queue]);
+  const currentIndexRef = useRef(currentIndex);
+  useEffect(() => { currentIndexRef.current = currentIndex; }, [currentIndex]);
+  const listenTogetherRef = useRef(listenTogether);
+  useEffect(() => { listenTogetherRef.current = listenTogether; }, [listenTogether]);
+  const pendingSeekRef = useRef(null); // seconds to jump to once a synced song finishes loading
 
   // Keep the queue in sync with the real song library, without disrupting
   // playback every time the 20s background poll re-fetches identical data.
@@ -383,7 +421,16 @@ function PlayerProvider({ children }) {
     audio.volume = volume / 100;
     audioRef.current = audio;
     const onTimeUpdate = () => setProgress(audio.currentTime);
-    const onLoadedMetadata = () => setDuration(audio.duration || 0);
+    const onLoadedMetadata = () => {
+      setDuration(audio.duration || 0);
+      // A synced remote update arrived before this song finished loading —
+      // now that we have real length, jump to where our partner already is.
+      if (pendingSeekRef.current != null) {
+        audio.currentTime = pendingSeekRef.current;
+        setProgress(pendingSeekRef.current);
+        pendingSeekRef.current = null;
+      }
+    };
     const onEnded = () => {
       if (repeatRef.current) {
         audio.currentTime = 0;
@@ -414,8 +461,14 @@ function PlayerProvider({ children }) {
     if (!audio || !currentSong) return;
     if (audio.src !== window.location.origin + currentSong.audio) {
       audio.src = currentSong.audio;
-      audio.currentTime = 0;
-      setProgress(0);
+      if (pendingSeekRef.current == null) {
+        audio.currentTime = 0;
+        setProgress(0);
+      } else {
+        // Leave the real seek to onLoadedMetadata once duration is known;
+        // just reflect it in the UI immediately so the bar doesn't flash to 0.
+        setProgress(pendingSeekRef.current);
+      }
       setDuration(0);
     }
     if (isPlaying) audio.play().catch(() => {});
@@ -435,32 +488,115 @@ function PlayerProvider({ children }) {
     if (audioRef.current) audioRef.current.volume = volume / 100;
   }, [volume]);
 
+  /* ==========================================================
+     LISTEN TOGETHER — broadcast our own play/pause/seek/song
+     changes to Firebase, and mirror our partner's the same way,
+     so both phones stay on the same song at the same position.
+     ========================================================== */
+  const broadcastSync = (overrides = {}) => {
+    if (!listenTogetherRef.current || !chatDB || !meRef.current) return;
+    const song = overrides.song !== undefined ? overrides.song : currentSong;
+    if (!song) return;
+    const position = overrides.position !== undefined
+      ? overrides.position
+      : (audioRef.current ? audioRef.current.currentTime : progress);
+    const playing = overrides.isPlaying !== undefined ? overrides.isPlaying : isPlaying;
+    chatDB.ref("sync/session").set({
+      songId: song.id,
+      position,
+      isPlaying: playing,
+      updatedAt: firebase.database.ServerValue.TIMESTAMP,
+      updatedBy: meRef.current,
+    });
+  };
+
+  const applyRemoteState = (data) => {
+    if (!data || !data.songId) return;
+    const q = queueRef.current;
+    const idx = q.findIndex((s) => s.id === data.songId);
+    if (idx === -1) return; // song not loaded on this device yet
+    const elapsedSec = data.isPlaying && data.updatedAt ? Math.max(0, (Date.now() - data.updatedAt) / 1000) : 0;
+    const targetPosition = Math.max(0, (data.position || 0) + elapsedSec);
+
+    if (idx !== currentIndexRef.current) {
+      pendingSeekRef.current = targetPosition;
+      setCurrentIndex(idx);
+    } else if (audioRef.current) {
+      // Only nudge playback if we've actually drifted, so we're not
+      // fighting the audio element every time a value ticks in.
+      if (Math.abs(audioRef.current.currentTime - targetPosition) > 1.5) {
+        audioRef.current.currentTime = targetPosition;
+      }
+      setProgress(targetPosition);
+    }
+    setIsPlaying(!!data.isPlaying);
+  };
+
+  // Subscribe to the partner's playback state while Listen Together is on
+  useEffect(() => {
+    if (!listenTogether || !chatDB) return;
+    const ref = chatDB.ref("sync/session");
+    const onValue = (snap) => {
+      const data = snap.val();
+      if (!data || !data.updatedBy) return;
+      if (data.updatedBy === meRef.current) return; // ignore our own writes
+      applyRemoteState(data);
+    };
+    ref.on("value", onValue);
+    return () => ref.off("value", onValue);
+    // eslint-disable-next-line
+  }, [listenTogether]);
+
+  const setListenTogether = (val) => {
+    localStorage.setItem("rtvibes_listen_together", val ? "1" : "0");
+    setListenTogetherState(val);
+    if (val && currentSong && chatDB && me) {
+      chatDB.ref("sync/session").set({
+        songId: currentSong.id,
+        position: audioRef.current ? audioRef.current.currentTime : progress,
+        isPlaying,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP,
+        updatedBy: me,
+      });
+    }
+  };
+
   const playSong = (song) => {
     const idx = queue.findIndex((s) => s.id === song.id);
     setCurrentIndex(idx === -1 ? 0 : idx);
     setProgress(0);
     setIsPlaying(true);
+    broadcastSync({ song, position: 0, isPlaying: true });
   };
-  const togglePlay = () => currentSong && setIsPlaying((p) => !p);
+  const togglePlay = () => {
+    if (!currentSong) return;
+    const next = !isPlaying;
+    setIsPlaying(next);
+    broadcastSync({ isPlaying: next, position: audioRef.current ? audioRef.current.currentTime : progress });
+  };
   const playNext = () => {
+    const nextIdx = shuffle ? Math.floor(Math.random() * queue.length) : (currentIndex + 1) % queue.length;
     setProgress(0);
-    setCurrentIndex((i) => {
-      if (shuffle) return Math.floor(Math.random() * queue.length);
-      return (i + 1) % queue.length;
-    });
+    setCurrentIndex(nextIdx);
     setIsPlaying(true);
+    const nextSong = queue[nextIdx];
+    if (nextSong) broadcastSync({ song: nextSong, position: 0, isPlaying: true });
   };
   playNextRef.current = playNext;
   const playPrev = () => {
+    const prevIdx = (currentIndex - 1 + queue.length) % queue.length;
     setProgress(0);
-    setCurrentIndex((i) => (i - 1 + queue.length) % queue.length);
+    setCurrentIndex(prevIdx);
     setIsPlaying(true);
+    const prevSong = queue[prevIdx];
+    if (prevSong) broadcastSync({ song: prevSong, position: 0, isPlaying: true });
   };
   const seekTo = (seconds) => {
     const maxDuration = duration || currentSong?.duration || 0;
     const clamped = Math.min(Math.max(0, seconds), maxDuration);
     if (audioRef.current) audioRef.current.currentTime = clamped;
     setProgress(clamped);
+    broadcastSync({ position: clamped, isPlaying });
   };
   const toggleFavourite = (songId) => {
     setFavourites((prev) => {
@@ -475,6 +611,7 @@ function PlayerProvider({ children }) {
       queue, currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
       playSong, togglePlay, playNext, playPrev, seekTo,
       setVolume, setShuffle, setRepeat, toggleFavourite,
+      listenTogether, setListenTogether, partner,
     }}>
       {children}
     </PlayerContext.Provider>
@@ -1217,6 +1354,7 @@ function BottomPlayer() {
   const {
     currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
     togglePlay, playNext, playPrev, seekTo, setVolume, setShuffle, setRepeat, toggleFavourite,
+    listenTogether, setListenTogether, partner,
   } = usePlayer();
   const seekRef = useRef(null);
   const totalDuration = duration || currentSong?.duration || 0;
@@ -1283,6 +1421,18 @@ function BottomPlayer() {
           </div>
         </div>
 
+        {/* Listen Together */}
+        <button
+          onClick={() => setListenTogether(!listenTogether)}
+          className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full border text-xs font-medium transition-colors shrink-0
+            ${listenTogether ? "border-[var(--violet)] text-[var(--violet)] bg-[var(--violet)]/10" : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"}`}
+          aria-label="Listen Together"
+          title={partner ? `Listen Together with ${partner.name}` : "Listen Together — pick your name in chat first"}
+        >
+          <IconLink className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Listen Together</span>
+        </button>
+
         {/* Volume */}
         <div className="hidden md:flex items-center gap-2 w-32 shrink-0">
           <IconVolume className="w-4 h-4 text-[var(--text-muted)]" />
@@ -1302,7 +1452,7 @@ function BottomPlayer() {
    ============================================================ */
 function ChatWidget() {
   const [open, setOpen] = useState(false);
-  const [me, setMe] = useState(null); // "u1" | "u2" — who is on this device
+  const { me, setMe } = useIdentity(); // "u1" | "u2" — who is on this device, persisted
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
   const [themeId, setThemeId] = useState(CHAT_THEMES[0].id);
@@ -1648,6 +1798,7 @@ function App() {
   const [modalSong, setModalSong] = useState(null);
 
   return (
+    <IdentityProvider>
     <DataProvider>
       <PlayerProvider>
         <NavBar view={view} setView={setView} search={search} setSearch={setSearch} />
@@ -1686,6 +1837,7 @@ function App() {
         <ChatWidget />
       </PlayerProvider>
     </DataProvider>
+    </IdentityProvider>
   );
 }
 
