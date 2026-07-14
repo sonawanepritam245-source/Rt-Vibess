@@ -367,6 +367,10 @@ const IconChevronLeft = (p) => <Icon {...p} d="M15 5 8 12l7 7" />;
 const IconMusicNote    = (p) => <Icon {...p} d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />;
 const IconStar          = (p) => <Icon {...p} d="M12 3.2 14.7 9l6.3.6-4.7 4.2 1.4 6.2L12 16.9 6.3 20l1.4-6.2L3 9.6 9.3 9 12 3.2Z" />;
 const IconPlus          = (p) => <Icon {...p} d="M12 5v14M5 12h14" />;
+const IconClock         = (p) => <Icon {...p} d="M12 7v5l3.5 2M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z" />;
+const IconQueue         = (p) => <Icon {...p} d="M4 6h11M4 12h11M4 18h7M17 9v10m0 0 3-3m-3 3-3-3" />;
+const IconChevronDown   = (p) => <Icon {...p} d="M6 9l6 6 6-6" />;
+const IconGrip          = (p) => <Icon {...p} d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" />;
 
 /* ============================================================
    GLOBAL PLAYER CONTEXT
@@ -389,6 +393,7 @@ function PlayerProvider({ children }) {
   const [repeat, setRepeat] = useState(false);
   const [favourites, setFavourites] = useState(new Set());
   const [listenTogether, setListenTogetherState] = useState(() => localStorage.getItem("rtvibes_listen_together") === "1");
+  const [sleepEndAt, setSleepEndAt] = useState(null); // timestamp (ms) or null
   const audioRef = useRef(null);
 
   const currentSong = queue[currentIndex] || null;
@@ -407,11 +412,20 @@ function PlayerProvider({ children }) {
   const pendingSeekRef = useRef(null); // seconds to jump to once a synced song finishes loading
 
   // Keep the queue in sync with the real song library, without disrupting
-  // playback every time the 20s background poll re-fetches identical data.
+  // playback (or a manually-reordered queue) every time the 20s background
+  // poll re-fetches. Only replace the queue if songs were actually added
+  // or removed — otherwise just refresh each song's data in place.
   useEffect(() => {
     setQueue((prevQueue) => {
-      const sameIds = prevQueue.length === songs.length && prevQueue.every((s, i) => s.id === songs[i].id);
-      return sameIds ? prevQueue : songs;
+      if (prevQueue.length === 0) return songs;
+      const prevIds = new Set(prevQueue.map((s) => s.id));
+      const newIds = new Set(songs.map((s) => s.id));
+      const sameSet = prevIds.size === newIds.size && [...prevIds].every((id) => newIds.has(id));
+      if (sameSet) {
+        const byId = new Map(songs.map((s) => [s.id, s]));
+        return prevQueue.map((s) => byId.get(s.id) || s);
+      }
+      return songs;
     });
   }, [songs]);
 
@@ -487,6 +501,28 @@ function PlayerProvider({ children }) {
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume / 100;
   }, [volume]);
+
+  /* ==========================================================
+     SLEEP TIMER — quietly pauses playback once the time is up.
+     ========================================================== */
+  useEffect(() => {
+    if (!sleepEndAt) return;
+    const id = setInterval(() => {
+      if (Date.now() >= sleepEndAt) {
+        setIsPlaying(false);
+        setSleepEndAt(null);
+        if (listenTogetherRef.current) {
+          broadcastSync({ isPlaying: false, position: audioRef.current ? audioRef.current.currentTime : progress });
+        }
+      }
+    }, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line
+  }, [sleepEndAt]);
+
+  const setSleepTimer = (minutes) => {
+    setSleepEndAt(minutes ? Date.now() + minutes * 60000 : null);
+  };
 
   /* ==========================================================
      LISTEN TOGETHER — broadcast our own play/pause/seek/song
@@ -606,12 +642,50 @@ function PlayerProvider({ children }) {
     });
   };
 
+  /* ==========================================================
+     QUEUE — reorder or remove upcoming songs without touching
+     the underlying song library.
+     ========================================================== */
+  const moveInQueue = (fromIndex, toIndex) => {
+    if (toIndex < 0 || toIndex >= queue.length || fromIndex === toIndex) return;
+    const next = [...queue];
+    const [item] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, item);
+    setQueue(next);
+    if (currentSong) {
+      const newIdx = next.findIndex((s) => s.id === currentSong.id);
+      if (newIdx !== -1) setCurrentIndex(newIdx);
+    }
+  };
+  const removeFromQueue = (index) => {
+    if (queue.length <= 1) return;
+    const removedId = queue[index]?.id;
+    const next = queue.filter((_, i) => i !== index);
+    setQueue(next);
+    if (removedId === currentSong?.id) {
+      setCurrentIndex(Math.min(index, next.length - 1));
+    } else if (currentSong) {
+      const newIdx = next.findIndex((s) => s.id === currentSong.id);
+      if (newIdx !== -1) setCurrentIndex(newIdx);
+    }
+  };
+  const playFromQueue = (index) => {
+    const song = queue[index];
+    if (!song) return;
+    setCurrentIndex(index);
+    setProgress(0);
+    setIsPlaying(true);
+    broadcastSync({ song, position: 0, isPlaying: true });
+  };
+
   return (
     <PlayerContext.Provider value={{
-      queue, currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
+      queue, currentIndex, currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
       playSong, togglePlay, playNext, playPrev, seekTo,
       setVolume, setShuffle, setRepeat, toggleFavourite,
       listenTogether, setListenTogether, partner,
+      sleepEndAt, setSleepTimer,
+      moveInQueue, removeFromQueue, playFromQueue,
     }}>
       {children}
     </PlayerContext.Provider>
@@ -1350,6 +1424,213 @@ function FavouritesView({ onOpenSong }) {
 /* ============================================================
    BOTTOM PLAYER (persistent across all views)
    ============================================================ */
+/* ============================================================
+   SLEEP TIMER MODAL
+   ============================================================ */
+function SleepTimerModal({ onClose }) {
+  const { sleepEndAt, setSleepTimer } = usePlayer();
+  const options = [15, 30, 45, 60];
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 w-full max-w-sm">
+        <h3 className="font-display font-semibold text-lg mb-1">Sleep timer</h3>
+        <p className="text-xs text-[var(--text-muted)] mb-4">Playback will pause automatically after the time is up.</p>
+        <div className="grid grid-cols-2 gap-2 mb-4">
+          {options.map((m) => (
+            <button
+              key={m}
+              onClick={() => { setSleepTimer(m); onClose(); }}
+              className="py-3 rounded-xl border border-[var(--border)] hover:bg-[var(--surface-2)] text-sm font-medium transition-colors"
+            >
+              {m} min
+            </button>
+          ))}
+        </div>
+        {sleepEndAt && (
+          <button
+            onClick={() => { setSleepTimer(null); onClose(); }}
+            className="w-full py-2.5 rounded-full text-sm font-medium text-[var(--gold)] border border-[var(--gold)]/40 hover:bg-[var(--gold)]/10 transition-colors mb-2"
+          >
+            Turn off timer
+          </button>
+        )}
+        <button onClick={onClose} className="w-full py-2.5 rounded-full text-sm border border-[var(--border)] hover:bg-[var(--surface-2)] transition-colors">
+          Close
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   QUEUE PANEL — view and reorder what's coming up next
+   ============================================================ */
+function QueuePanel({ onClose }) {
+  const { queue, currentIndex, moveInQueue, removeFromQueue, playFromQueue } = usePlayer();
+
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center" onClick={onClose}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-md max-h-[75vh] flex flex-col"
+      >
+        <div className="flex items-center justify-between px-5 pt-5 pb-3 shrink-0">
+          <h3 className="font-display font-semibold text-lg">Queue</h3>
+          <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text)]">
+            <IconX className="w-5 h-5" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-3 pb-4 space-y-1">
+          {queue.map((song, i) => (
+            <div
+              key={song.id}
+              className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl transition-colors
+                ${i === currentIndex ? "bg-[var(--violet)]/10" : "hover:bg-[var(--surface-2)]"}`}
+            >
+              <button onClick={() => playFromQueue(i)} className="flex items-center gap-2.5 flex-1 min-w-0 text-left">
+                <img src={song.cover} className="w-10 h-10 rounded-lg object-cover shrink-0" />
+                <div className="min-w-0">
+                  <p className={`text-sm font-medium truncate ${i === currentIndex ? "text-[var(--violet)]" : ""}`}>{song.title}</p>
+                  <p className="text-xs text-[var(--text-muted)] truncate">{song.artist}</p>
+                </div>
+              </button>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button onClick={() => moveInQueue(i, i - 1)} disabled={i === 0} className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25" aria-label="Move up">
+                  <IconChevronDown className="w-4 h-4 rotate-180" />
+                </button>
+                <button onClick={() => moveInQueue(i, i + 1)} disabled={i === queue.length - 1} className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-25" aria-label="Move down">
+                  <IconChevronDown className="w-4 h-4" />
+                </button>
+                <button onClick={() => removeFromQueue(i)} disabled={queue.length <= 1} className="p-1.5 text-[var(--text-muted)] hover:text-[var(--gold)] disabled:opacity-25" aria-label="Remove from queue">
+                  <IconX className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+          {queue.length === 0 && (
+            <p className="text-sm text-[var(--text-muted)] text-center py-8">Queue is empty.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   FULL-SCREEN NOW PLAYING
+   ============================================================ */
+function NowPlayingSheet({ onClose }) {
+  const {
+    currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
+    togglePlay, playNext, playPrev, seekTo, setVolume, setShuffle, setRepeat, toggleFavourite,
+    listenTogether, setListenTogether, partner, sleepEndAt,
+  } = usePlayer();
+  const [showQueue, setShowQueue] = useState(false);
+  const [showSleepTimer, setShowSleepTimer] = useState(false);
+  const [, forceTick] = useState(0);
+  const seekRef = useRef(null);
+
+  // Re-render once a minute so the sleep-timer countdown label stays accurate
+  useEffect(() => {
+    const id = setInterval(() => forceTick((n) => n + 1), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!currentSong) return null;
+  const totalDuration = duration || currentSong.duration || 0;
+  const pct = totalDuration ? (progress / totalDuration) * 100 : 0;
+  const isFav = favourites.has(currentSong.id);
+  const sleepMinsLeft = sleepEndAt ? Math.max(0, Math.ceil((sleepEndAt - Date.now()) / 60000)) : null;
+
+  const handleSeekClick = (e) => {
+    if (!seekRef.current || !totalDuration) return;
+    const rect = seekRef.current.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / rect.width;
+    seekTo(ratio * totalDuration);
+  };
+
+  return (
+    <div className="fixed inset-0 z-[55] bg-[var(--bg)] flex flex-col overflow-y-auto">
+      <div className="flex items-center justify-between px-5 pt-6 pb-2 shrink-0">
+        <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Minimize">
+          <IconChevronDown className="w-6 h-6" />
+        </button>
+        <p className="text-xs uppercase tracking-wide text-[var(--text-muted)]">Now Playing</p>
+        <button onClick={() => setShowQueue(true)} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Queue">
+          <IconQueue className="w-5 h-5" />
+        </button>
+      </div>
+
+      <div className="flex-1 flex flex-col items-center justify-center px-6 sm:px-10 py-6 max-w-xl mx-auto w-full">
+        <img src={currentSong.cover} className="w-full max-w-[320px] aspect-square rounded-2xl object-cover shadow-2xl mb-8" />
+
+        <div className="w-full flex items-center justify-between gap-3 mb-6">
+          <div className="min-w-0">
+            <h2 className="font-display font-bold text-xl sm:text-2xl truncate">{currentSong.title}</h2>
+            <p className="text-sm text-[var(--text-muted)] truncate">{currentSong.artist}</p>
+          </div>
+          <button onClick={() => toggleFavourite(currentSong.id)} className={`shrink-0 ${isFav ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}>
+            <IconHeart className="w-6 h-6" filled={isFav} />
+          </button>
+        </div>
+
+        <div className="w-full flex items-center gap-2 mb-2">
+          <span className="font-mono text-[11px] text-[var(--text-muted)] w-9 shrink-0">{fmtTime(progress)}</span>
+          <div ref={seekRef} onClick={handleSeekClick} className="seek-track flex-1">
+            <div className="seek-fill" style={{ width: `${pct}%` }} />
+            <div className="seek-handle" style={{ left: `${pct}%` }} />
+          </div>
+          <span className="font-mono text-[11px] text-[var(--text-muted)] w-9 shrink-0">{fmtTime(totalDuration)}</span>
+        </div>
+
+        <div className="flex items-center gap-6 my-6">
+          <button onClick={() => setShuffle((s) => !s)} className={shuffle ? "text-[var(--gold)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"} aria-label="Shuffle">
+            <IconShuffle className="w-5 h-5" />
+          </button>
+          <button onClick={playPrev} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Previous">
+            <IconSkipBack className="w-6 h-6" filled />
+          </button>
+          <button onClick={togglePlay} className="w-14 h-14 rounded-full bg-[var(--text)] text-black flex items-center justify-center shrink-0">
+            {isPlaying ? <IconPause className="w-6 h-6" filled /> : <IconPlay className="w-6 h-6" filled />}
+          </button>
+          <button onClick={playNext} className="text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Next">
+            <IconSkipFwd className="w-6 h-6" filled />
+          </button>
+          <button onClick={() => setRepeat((r) => !r)} className={repeat ? "text-[var(--gold)]" : "text-[var(--text-muted)] hover:text-[var(--text)]"} aria-label="Repeat">
+            <IconRepeat className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="w-full flex items-center gap-2 mb-6">
+          <IconVolume className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+          <input type="range" min="0" max="100" value={volume} onChange={(e) => setVolume(Number(e.target.value))} className="slider flex-1" />
+        </div>
+
+        <div className="w-full flex items-center gap-2.5">
+          <button
+            onClick={() => setListenTogether(!listenTogether)}
+            className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full border text-xs font-medium transition-colors
+              ${listenTogether ? "border-[var(--violet)] text-[var(--violet)] bg-[var(--violet)]/10" : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"}`}
+            title={partner ? `Listen Together with ${partner.name}` : "Pick your name in chat first"}
+          >
+            <IconLink className="w-3.5 h-3.5" /> Listen Together
+          </button>
+          <button
+            onClick={() => setShowSleepTimer(true)}
+            className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full border text-xs font-medium transition-colors
+              ${sleepEndAt ? "border-[var(--gold)] text-[var(--gold)] bg-[var(--gold)]/10" : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"}`}
+          >
+            <IconClock className="w-3.5 h-3.5" /> {sleepMinsLeft != null ? `${sleepMinsLeft}m left` : "Sleep timer"}
+          </button>
+        </div>
+      </div>
+
+      {showQueue && <QueuePanel onClose={() => setShowQueue(false)} />}
+      {showSleepTimer && <SleepTimerModal onClose={() => setShowSleepTimer(false)} />}
+    </div>
+  );
+}
+
 function BottomPlayer() {
   const {
     currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
@@ -1358,6 +1639,8 @@ function BottomPlayer() {
   } = usePlayer();
   const seekRef = useRef(null);
   const totalDuration = duration || currentSong?.duration || 0;
+  const [expanded, setExpanded] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
 
   const handleSeekClick = (e) => {
     if (!currentSong || !seekRef.current || !totalDuration) return;
@@ -1373,8 +1656,11 @@ function BottomPlayer() {
     <footer className="fixed bottom-0 inset-x-0 z-40 bg-[var(--surface)] border-t border-[var(--border)]">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 h-20 flex items-center gap-2 sm:gap-4">
 
-        {/* Now playing */}
-        <div className="flex items-center gap-2 sm:gap-3 w-24 sm:w-48 md:w-64 min-w-0 shrink-0">
+        {/* Now playing — tap to open the full-screen player */}
+        <button
+          onClick={() => currentSong && setExpanded(true)}
+          className="flex items-center gap-2 sm:gap-3 w-24 sm:w-48 md:w-64 min-w-0 shrink-0 text-left"
+        >
           {currentSong ? (
             <>
               <img src={currentSong.cover} className="w-10 h-10 sm:w-12 sm:h-12 rounded-lg object-cover shrink-0" />
@@ -1382,14 +1668,17 @@ function BottomPlayer() {
                 <p className="text-sm font-medium truncate">{currentSong.title}</p>
                 <p className="text-xs text-[var(--text-muted)] truncate hidden sm:block">{currentSong.artist}</p>
               </div>
-              <button onClick={() => toggleFavourite(currentSong.id)} className={`hidden sm:block ml-1 ${isFav ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}>
+              <span
+                onClick={(e) => { e.stopPropagation(); toggleFavourite(currentSong.id); }}
+                className={`hidden sm:block ml-1 cursor-pointer ${isFav ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}
+              >
                 <IconHeart className="w-4 h-4" filled={isFav} />
-              </button>
+              </span>
             </>
           ) : (
             <p className="text-sm text-[var(--text-muted)] truncate">No track</p>
           )}
-        </div>
+        </button>
 
         {/* Transport + seek */}
         <div className="flex-1 flex flex-col items-center gap-1 sm:gap-1.5 min-w-0">
@@ -1421,6 +1710,15 @@ function BottomPlayer() {
           </div>
         </div>
 
+        {/* Queue quick-access */}
+        <button
+          onClick={() => setShowQueue(true)}
+          className="hidden sm:flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] shrink-0"
+          aria-label="Queue"
+        >
+          <IconQueue className="w-5 h-5" />
+        </button>
+
         {/* Listen Together */}
         <button
           onClick={() => setListenTogether(!listenTogether)}
@@ -1441,6 +1739,9 @@ function BottomPlayer() {
                  className="slider flex-1" />
         </div>
       </div>
+
+      {expanded && currentSong && <NowPlayingSheet onClose={() => setExpanded(false)} />}
+      {showQueue && <QueuePanel onClose={() => setShowQueue(false)} />}
     </footer>
   );
 }
