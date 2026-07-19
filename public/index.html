@@ -276,6 +276,12 @@ const CHAT_THEMES = [
 // host them. Either of you can pick one from the palette icon in chat,
 // and it syncs instantly to the other device via the "chatBackground"
 // node in Firebase — same mechanism as the color theme.
+// Quick-reaction options shown when a message bubble is tapped. Each
+// person can have one active reaction per message, stored at
+// messages/{messageKey}/reactions/{yourId} — tapping the same emoji
+// again removes it.
+const REACTION_EMOJIS = ["❤️", "😂", "😮", "😢", "👍", "🔥"];
+
 const CHAT_BACKGROUNDS = [
   { id: "beach-white",   name: "Beach White Outfit", url: "./images/chat-bg/beach-white.jpg" },
   { id: "beach-boho",    name: "Beach Boho",         url: "./images/chat-bg/beach-boho.jpg" },
@@ -1619,6 +1625,7 @@ function ChatWidget() {
   const [bgUrl, setBgUrl] = useState("");
   const [customBgInput, setCustomBgInput] = useState("");
   const [showThemePicker, setShowThemePicker] = useState(false);
+  const [reactingTo, setReactingTo] = useState(null); // message key whose emoji picker is open
   const [pickerTab, setPickerTab] = useState("color"); // "color" | "background"
   const [presence, setPresence] = useState({});
   const [typing, setTyping] = useState({});
@@ -1754,6 +1761,19 @@ function ChatWidget() {
   const chooseBackground = (url) => {
     setBgUrl(url);
     if (chatDB) chatDB.ref("chatBackground").set(url);
+  };
+
+  // Tapping an emoji on a message sets (or, if you already reacted with
+  // that same emoji, removes) your reaction — one reaction per person
+  // per message, synced live via Firebase.
+  const toggleReaction = (msgKey, emoji) => {
+    if (!chatDB || !me) return;
+    const msg = messages.find((m) => m.key === msgKey);
+    const current = msg && msg.reactions && msg.reactions[me];
+    const ref = chatDB.ref(`messages/${msgKey}/reactions/${me}`);
+    if (current === emoji) ref.remove();
+    else ref.set(emoji);
+    setReactingTo(null);
   };
 
   return (
@@ -1976,35 +1996,89 @@ function ChatWidget() {
                 style={bgUrl ? { backgroundImage: `url(${bgUrl})`, backgroundSize: "cover", backgroundPosition: "center" } : {}}
               >
                 {bgUrl && <div className="absolute inset-0 bg-black/45 pointer-events-none" />}
-                <div ref={scrollRef} className="absolute inset-0 overflow-y-auto px-3 py-4 space-y-3">
+                <div ref={scrollRef} onClick={() => setReactingTo(null)} className="absolute inset-0 overflow-y-auto px-3 py-4 space-y-3">
                   {messages.length === 0 && (
                     <p className="text-center text-xs text-[var(--text-muted)] mt-8">
                       No messages yet — say hi 👋
                     </p>
                   )}
-                  {messages.map((m) => (
-                    <div key={m.key} className={`chat-bubble-in flex ${m.from === me ? "justify-end" : "justify-start"}`}>
-                      <div className="max-w-[76%]">
-                        <div
-                          className={`px-3.5 py-2 rounded-2xl text-sm leading-snug break-words ${
-                            m.from === me ? "rounded-br-md text-white" : "rounded-bl-md text-[var(--text)]"
-                          }`}
-                          style={
-                            m.from === me
-                              ? { background: grad }
-                              : bgUrl
-                              ? { background: "rgba(31,24,48,0.82)", backdropFilter: "blur(2px)" }
-                              : { background: "var(--surface-2)" }
-                          }
-                        >
-                          {m.text}
+                  {messages.map((m) => {
+                    // Group this message's reactions by emoji so two people
+                    // reacting the same way collapse into one badge with a count.
+                    const reactionCounts = {};
+                    if (m.reactions) {
+                      Object.values(m.reactions).forEach((emo) => {
+                        reactionCounts[emo] = (reactionCounts[emo] || 0) + 1;
+                      });
+                    }
+                    const myReaction = m.reactions && m.reactions[me];
+                    const pickerOpen = reactingTo === m.key;
+
+                    return (
+                      <div key={m.key} className={`chat-bubble-in flex ${m.from === me ? "justify-end" : "justify-start"}`}>
+                        <div className="max-w-[76%] relative">
+                          <div
+                            onClick={(e) => { e.stopPropagation(); setReactingTo(pickerOpen ? null : m.key); }}
+                            className={`px-3.5 py-2 rounded-2xl text-sm leading-snug break-words cursor-pointer select-none ${
+                              m.from === me ? "rounded-br-md text-white" : "rounded-bl-md text-[var(--text)]"
+                            }`}
+                            style={
+                              m.from === me
+                                ? { background: grad }
+                                : bgUrl
+                                ? { background: "rgba(31,24,48,0.82)", backdropFilter: "blur(2px)" }
+                                : { background: "var(--surface-2)" }
+                            }
+                          >
+                            {m.text}
+                          </div>
+
+                          {/* Reaction badges — shown once anyone has reacted */}
+                          {Object.keys(reactionCounts).length > 0 && (
+                            <div className={`flex flex-wrap gap-1 mt-1 ${m.from === me ? "justify-end" : "justify-start"}`}>
+                              {Object.entries(reactionCounts).map(([emo, count]) => (
+                                <button
+                                  key={emo}
+                                  onClick={() => toggleReaction(m.key, emo)}
+                                  className={`text-xs rounded-full px-1.5 py-0.5 border transition-transform hover:scale-110 ${
+                                    myReaction === emo
+                                      ? "border-[var(--text)] bg-black/40"
+                                      : "border-transparent bg-black/25"
+                                  }`}
+                                >
+                                  {emo}{count > 1 ? ` ${count}` : ""}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Quick-reaction picker */}
+                          {pickerOpen && (
+                            <div
+                              className={`absolute -top-11 z-10 flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)]
+                                          rounded-full px-2 py-1.5 shadow-lg ${m.from === me ? "right-0" : "left-0"}`}
+                            >
+                              {REACTION_EMOJIS.map((emo) => (
+                                <button
+                                  key={emo}
+                                  onClick={() => toggleReaction(m.key, emo)}
+                                  className={`text-base leading-none p-1 rounded-full transition-transform hover:scale-125 ${
+                                    myReaction === emo ? "bg-[var(--surface-2)]" : ""
+                                  }`}
+                                >
+                                  {emo}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <p className={`font-mono text-[10px] mt-1 ${bgUrl ? "text-white/80" : "text-[var(--text-muted)]"} ${m.from === me ? "text-right" : "text-left"}`}>
+                            {m.time ? fmtClock(m.time) : "sending..."}
+                          </p>
                         </div>
-                        <p className={`font-mono text-[10px] mt-1 ${bgUrl ? "text-white/80" : "text-[var(--text-muted)]"} ${m.from === me ? "text-right" : "text-left"}`}>
-                          {m.time ? fmtClock(m.time) : "sending..."}
-                        </p>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {otherTyping && (
                     <div className="chat-bubble-in flex justify-start">
                       <div
