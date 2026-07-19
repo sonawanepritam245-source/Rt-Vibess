@@ -695,6 +695,28 @@ function NavBar({ view, setView, search, setSearch }) {
     { id: "favourites", label: "Favourites",  icon: IconHeart },
     { id: "settings",   label: "Settings",    icon: IconSettings },
   ];
+  // On mobile, only these stay directly in the bar; the rest live in "More".
+  const MOBILE_PRIMARY_IDS = ["home", "hindi", "marathi", "telugu"];
+  const mobilePrimary = links.filter((l) => MOBILE_PRIMARY_IDS.includes(l.id));
+  const mobileMore = links.filter((l) => !MOBILE_PRIMARY_IDS.includes(l.id));
+  const moreIsActive = mobileMore.some((l) => l.id === view);
+
+  const [showMore, setShowMore] = useState(false);
+  const moreRef = useRef(null);
+
+  useEffect(() => {
+    if (!showMore) return;
+    const handleOutside = (e) => {
+      if (moreRef.current && !moreRef.current.contains(e.target)) setShowMore(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+    };
+  }, [showMore]);
+
   return (
     <header className="fixed top-0 inset-x-0 z-40 bg-[var(--bg)]/85 backdrop-blur-md border-b border-[var(--border)]
                         shadow-[0_1px_30px_-10px_rgba(139,92,246,0.55)]">
@@ -743,13 +765,40 @@ function NavBar({ view, setView, search, setSearch }) {
           </div>
         </div>
 
-        <nav className="md:hidden flex items-center gap-3.5 overflow-x-auto no-scrollbar shrink-0 max-w-[38vw]">
-          {links.map((l) => (
+        {/* Mobile nav: primary sections stay visible, the rest live behind "More" */}
+        <nav className="md:hidden flex items-center gap-3.5 shrink-0">
+          {mobilePrimary.map((l) => (
             <button key={l.id} onClick={() => setView(l.id)} aria-label={l.label}
               className={`shrink-0 ${view === l.id ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}>
               <l.icon className="w-5 h-5" />
             </button>
           ))}
+
+          <div className="relative shrink-0" ref={moreRef}>
+            <button
+              onClick={() => setShowMore((s) => !s)}
+              aria-label="More"
+              className={`shrink-0 ${moreIsActive || showMore ? "text-[var(--gold)]" : "text-[var(--text-muted)]"}`}
+            >
+              <IconGrip className="w-5 h-5" />
+            </button>
+
+            {showMore && (
+              <div className="absolute right-0 top-full mt-2 w-44 bg-[var(--surface)] border border-[var(--border)]
+                               rounded-xl shadow-2xl overflow-hidden py-1.5 chat-panel-in">
+                {mobileMore.map((l) => (
+                  <button
+                    key={l.id}
+                    onClick={() => { setView(l.id); setShowMore(false); }}
+                    className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left transition-colors
+                      ${view === l.id ? "text-[var(--gold)] bg-[var(--surface-2)]" : "text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]"}`}
+                  >
+                    <l.icon className="w-4 h-4" /> {l.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </nav>
       </div>
     </header>
