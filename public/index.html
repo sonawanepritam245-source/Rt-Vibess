@@ -158,6 +158,20 @@
     100%{ transform:scale(1); opacity:1; }
   }
   .fab-pop{ animation:fabPop 0.3s cubic-bezier(.34,1.56,.64,1); }
+
+  /* ---------- Loading skeletons ---------- */
+  @keyframes shimmer{
+    0%   { background-position: -400px 0; }
+    100% { background-position: 400px 0; }
+  }
+  .skeleton{
+    background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 37%, var(--surface) 63%);
+    background-size: 800px 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce){
+    .skeleton{ animation: none; background: var(--surface-2); }
+  }
 </style>
 </head>
 <body>
@@ -213,6 +227,7 @@ function DataProvider({ children }) {
   const [siteSettings, setSiteSettings] = useState({ siteName: "RT VIBES", tagline: "", logoUrl: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const prevSongIdsRef = useRef(null); // null until the first successful load, so we never notify on initial page load
 
   const loadAll = async () => {
     try {
@@ -225,6 +240,13 @@ function DataProvider({ children }) {
       const [songsData, playlistsData, settingsData] = await Promise.all([
         songsRes.json(), playlistsRes.json(), settingsRes.json(),
       ]);
+
+      if (prevSongIdsRef.current) {
+        const newOnes = songsData.filter((s) => !prevSongIdsRef.current.has(s.id));
+        newOnes.forEach((s) => showBackgroundNotification("New song added 🎵", `"${s.title}" by ${s.artist}`));
+      }
+      prevSongIdsRef.current = new Set(songsData.map((s) => s.id));
+
       setSongs(songsData);
       setPlaylists(playlistsData);
       setSiteSettings(settingsData);
@@ -263,6 +285,27 @@ if (FIREBASE_READY) {
   firebase.initializeApp(FIREBASE_CONFIG);
   chatDB = firebase.database();
   firebase.auth().signInAnonymously().catch((e) => console.error("Firebase auth failed:", e));
+}
+
+/* ============================================================
+   NOTIFICATIONS (Tier 1) — fires while the app/tab is running in the
+   background (minimized, or another tab focused). This does NOT
+   reach you if the app/browser is fully closed or the phone's OS has
+   killed it — that would need a real push server (Firebase Cloud
+   Messaging + a Cloud Function), which is a separate, bigger setup.
+   ============================================================ */
+function showBackgroundNotification(title, body) {
+  if (typeof Notification === "undefined") return;
+  if (Notification.permission !== "granted") return;
+  if (document.visibilityState !== "hidden") return; // only nudge when you're not looking at it
+  const options = { body, icon: "/images/icons/icon-192.png", badge: "/images/icons/icon-192.png" };
+  if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+    navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, options)).catch(() => {
+      try { new Notification(title, options); } catch (e) {}
+    });
+  } else {
+    try { new Notification(title, options); } catch (e) {}
+  }
 }
 
 const PEOPLE = [
@@ -796,6 +839,27 @@ function SongGrid({ songs, onOpen, heading }) {
   );
 }
 
+// Shimmering placeholder cards shown while songs are still loading —
+// same grid shape as the real SongGrid, so there's no layout jump once
+// the actual data arrives.
+function SongGridSkeleton({ count = 12, heading }) {
+  return (
+    <section className="mb-10">
+      {heading && <h2 className="font-display font-semibold text-xl mb-4 opacity-60">{heading}</h2>}
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
+        {Array.from({ length: count }).map((_, i) => (
+          <div key={i}>
+            <div className="skeleton rounded-xl aspect-square" />
+            <div className="skeleton h-3.5 rounded mt-2.5 w-4/5" />
+            <div className="skeleton h-3 rounded mt-1.5 w-1/2" />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+
 function AdminLoginPrompt({ onLoggedIn, onCancel }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -1223,7 +1287,15 @@ function PlaylistsView({ onOpenSong }) {
 
 function SettingsView() {
   const { volume, setVolume } = usePlayer();
-  const [notifications, setNotifications] = useState(true);
+  const [notifPermission, setNotifPermission] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
+
+  const enableNotifications = async () => {
+    if (typeof Notification === "undefined") return;
+    const result = await Notification.requestPermission();
+    setNotifPermission(result);
+  };
 
   return (
     <section className="max-w-xl">
@@ -1240,14 +1312,31 @@ function SettingsView() {
         </div>
       </div>
 
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex items-center justify-between">
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 flex items-center justify-between gap-4">
         <div>
-          <p className="text-sm font-medium">Enable Push Notifications</p>
-          <p className="text-xs text-[var(--text-muted)] mt-0.5">Get alerted when a new song is added to RT VIBES.</p>
+          <p className="text-sm font-medium">Notifications</p>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5">
+            {notifPermission === "granted"
+              ? "On — you'll be nudged for new messages and new songs while the app is running in the background."
+              : notifPermission === "denied"
+              ? "Blocked in your browser's site settings — re-enable it there to turn this back on."
+              : notifPermission === "unsupported"
+              ? "Not supported in this browser."
+              : "Get alerted for new chat messages and new songs, even while this tab is in the background."}
+          </p>
         </div>
-        <div className={`toggle-track ${notifications ? "on" : ""}`} onClick={() => setNotifications((n) => !n)}>
-          <div className="toggle-thumb" />
-        </div>
+        {notifPermission === "granted" ? (
+          <span className="shrink-0 text-xs font-medium text-[var(--gold)] px-3 py-1.5 rounded-full border border-[var(--gold)]/40">
+            Enabled
+          </span>
+        ) : notifPermission === "denied" || notifPermission === "unsupported" ? null : (
+          <button
+            onClick={enableNotifications}
+            className="shrink-0 px-3.5 py-2 rounded-full text-sm font-medium text-white bg-[var(--violet)] hover:opacity-90 transition-opacity"
+          >
+            Enable
+          </button>
+        )}
       </div>
     </section>
   );
@@ -1266,7 +1355,7 @@ function HomeView({ search, onOpenSong }) {
   }, [search, songs]);
 
   if (loading) {
-    return <p className="text-sm text-[var(--text-muted)]">Loading your library...</p>;
+    return <SongGridSkeleton heading="Trending Now" />;
   }
   if (error) {
     return <p className="text-sm text-[var(--gold)]">{error}</p>;
@@ -1295,7 +1384,7 @@ function LanguageView({ language, heading, emptyNote, onOpenSong }) {
   );
 
   if (loading) {
-    return <p className="text-sm text-[var(--text-muted)]">Loading your library...</p>;
+    return <SongGridSkeleton heading={heading} />;
   }
   if (error) {
     return <p className="text-sm text-[var(--gold)]">{error}</p>;
@@ -1730,6 +1819,10 @@ function ChatWidget() {
       const newOnes = messages.slice(prevCountRef.current);
       const fromOther = newOnes.filter((m) => m.from === other.id);
       if (!open && fromOther.length) setUnread((u) => u + fromOther.length);
+      // Only notify once we've loaded the real history (prevCountRef starts
+      // at 0, but so does an empty chat — this still fires on the very
+      // first message ever sent, which is fine and expected).
+      fromOther.forEach((m) => showBackgroundNotification(other.name, m.text));
     }
     prevCountRef.current = messages.length;
   }, [messages, open, other.id]);
