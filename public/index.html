@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>RT VIBES — Music Streaming</title>
 
+<!-- PWA: lets Rocky & Tanu "Install" this to their phone home screen -->
+<link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="#0A0812" />
+<link rel="icon" type="image/png" sizes="32x32" href="/images/icons/favicon-32.png" />
+<link rel="apple-touch-icon" href="/images/icons/apple-touch-icon.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="RT VIBES" />
+
 <!-- Fonts: Sora (display), Inter (body), JetBrains Mono (timestamps/data) -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2170,6 +2179,14 @@ function App() {
 }
 
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
+// Register the service worker — this + the manifest link in <head> is
+// what makes browsers offer "Add to Home Screen" / "Install app".
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch((e) => console.error("SW registration failed:", e));
+  });
+}
 </script>
 </body>
 </html>
