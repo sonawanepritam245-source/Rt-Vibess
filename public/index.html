@@ -172,6 +172,15 @@
   @media (prefers-reduced-motion: reduce){
     .skeleton{ animation: none; background: var(--surface-2); }
   }
+
+  /* IG-style pop-and-float for double-tap/react hearts */
+  @keyframes floatHeartPop{
+    0%   { transform:translateY(0) scale(0.4); opacity:0; }
+    20%  { transform:translateY(-6px) scale(1.3); opacity:1; }
+    40%  { transform:translateY(-14px) scale(1); opacity:1; }
+    100% { transform:translateY(-46px) scale(0.9); opacity:0; }
+  }
+  .float-heart-pop{ animation:floatHeartPop 0.9s ease-out forwards; }
 </style>
 </head>
 <body>
@@ -360,6 +369,97 @@ const formatLastActive = (ts) => {
   return `${Math.floor(hrs / 24)}d ago`;
 };
 
+/* ============================================================
+   PRESENCE — a lightweight, app-wide read of what your partner is
+   doing right now (typing / listening / active / away), independent
+   of whether the chat panel happens to be open. Powers the presence
+   orb on the Home page. Reuses the same Firebase nodes the chat
+   widget already writes to (presence, typing, sync/session) — no new
+   data model needed.
+   ============================================================ */
+const PresenceContext = createContext(null);
+const usePresence = () => useContext(PresenceContext);
+
+function PresenceProvider({ children }) {
+  const { me } = useIdentity();
+  const [presence, setPresence] = useState({});
+  const [typing, setTyping] = useState({});
+  const [syncSession, setSyncSession] = useState(null);
+
+  useEffect(() => {
+    if (!chatDB) return;
+    const presenceRef = chatDB.ref("presence");
+    const onPresence = (snap) => setPresence(snap.val() || {});
+    presenceRef.on("value", onPresence);
+
+    const typingRef = chatDB.ref("typing");
+    const onTyping = (snap) => setTyping(snap.val() || {});
+    typingRef.on("value", onTyping);
+
+    const syncRef = chatDB.ref("sync/session");
+    const onSync = (snap) => setSyncSession(snap.val() || null);
+    syncRef.on("value", onSync);
+
+    return () => {
+      presenceRef.off("value", onPresence);
+      typingRef.off("value", onTyping);
+      syncRef.off("value", onSync);
+    };
+  }, []);
+
+  const partner = me ? PEOPLE.find((p) => p.id !== me) : null;
+  const partnerPresence = partner ? presence[partner.id] : null;
+  const partnerOnline = !!(partnerPresence && partnerPresence.online);
+  const partnerLastActive = (partnerPresence && partnerPresence.lastActive) || null;
+  const partnerTyping = partner ? !!typing[partner.id] : false;
+  // "Listening" only shows up if your partner currently has Listen
+  // Together turned on and is actively playing — that's the only
+  // moment their playback state gets broadcast to Firebase.
+  const partnerListening = !!(
+    syncSession && syncSession.isPlaying && partner &&
+    syncSession.updatedBy === partner.id &&
+    (Date.now() - (syncSession.updatedAt || 0) < 60000)
+  );
+
+  let status = "away";
+  if (partnerOnline) status = partnerTyping ? "typing" : partnerListening ? "listening" : "online";
+
+  return (
+    <PresenceContext.Provider value={{ partner, partnerOnline, partnerLastActive, partnerTyping, partnerListening, status }}>
+      {children}
+    </PresenceContext.Provider>
+  );
+}
+
+// Small pulsing status dot for the Home page — color + label shift
+// based on what your partner is doing right now.
+function PresenceOrb() {
+  const { me } = useIdentity();
+  const { partner, status, partnerLastActive } = usePresence();
+  if (!me || !partner) return null;
+
+  const STATUS_STYLES = {
+    online:    { color: "#2ED573", label: `${partner.name} is active` },
+    typing:    { color: "#4DD8E8", label: `${partner.name} is typing…` },
+    listening: { color: "#E8B84B", label: `${partner.name} is listening to music` },
+    away:      { color: "#9D93B0", label: partnerLastActive ? `${partner.name} · Active ${formatLastActive(partnerLastActive)}` : `${partner.name} is away` },
+  };
+  const s = STATUS_STYLES[status] || STATUS_STYLES.away;
+  const pulsing = status !== "away";
+
+  return (
+    <div className="flex items-center gap-2.5 mb-6 px-3.5 py-2 rounded-full bg-[var(--surface)]/80 backdrop-blur-sm border border-[var(--border)] w-fit">
+      <span className="relative flex h-2.5 w-2.5 shrink-0">
+        {pulsing && (
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-60" style={{ background: s.color }} />
+        )}
+        <span className="relative inline-flex rounded-full h-2.5 w-2.5" style={{ background: s.color, boxShadow: `0 0 10px 2px ${s.color}` }} />
+      </span>
+      <span className="text-xs text-[var(--text-muted)]">{s.label}</span>
+    </div>
+  );
+}
+
 const Icon = ({ d, className = "w-5 h-5", filled = false, viewBox = "0 0 24 24" }) => (
   <svg viewBox={viewBox} className={className} fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
     <path d={d} />
@@ -410,6 +510,9 @@ function PlayerProvider({ children }) {
   const [listenTogether, setListenTogetherState] = useState(() => localStorage.getItem("rtvibes_listen_together") === "1");
   const [sleepEndAt, setSleepEndAt] = useState(null);
   const audioRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const analyserRef = useRef(null);
+  const dataArrayRef = useRef(null);
 
   const currentSong = queue[currentIndex] || null;
   const partner = me ? PEOPLE.find((p) => p.id !== me) : null;
@@ -440,8 +543,31 @@ function PlayerProvider({ children }) {
 
   useEffect(() => {
     const audio = new Audio();
+    audio.crossOrigin = "anonymous"; // needed so Web Audio can read frequency data from the stream
     audio.volume = volume / 100;
     audioRef.current = audio;
+
+    // Web Audio analyser — powers the background visualizer. Wrapped in
+    // try/catch since some browsers or CORS setups on the audio host
+    // can block this; if it fails, music still plays fine, the
+    // visualizer just falls back to its idle ambient animation.
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        const audioCtx = new AudioContextClass();
+        const source = audioCtx.createMediaElementSource(audio);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 128;
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        audioCtxRef.current = audioCtx;
+        analyserRef.current = analyser;
+        dataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
+      }
+    } catch (e) {
+      console.error("Visualizer audio analysis unavailable:", e);
+    }
+
     const onTimeUpdate = () => setProgress(audio.currentTime);
     const onLoadedMetadata = () => {
       setDuration(audio.duration || 0);
@@ -494,8 +620,14 @@ function PlayerProvider({ children }) {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    if (isPlaying) audio.play().catch(() => {});
-    else audio.pause();
+    if (isPlaying) {
+      if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
   }, [isPlaying]);
 
   useEffect(() => {
@@ -663,6 +795,15 @@ function PlayerProvider({ children }) {
     broadcastSync({ song, position: 0, isPlaying: true });
   };
 
+  // Read-only snapshot of current frequency data, used by the background
+  // visualizer. Returns null if analysis isn't available (e.g. CORS
+  // blocked it) — the visualizer just falls back to its idle animation.
+  const getFrequencyData = () => {
+    if (!analyserRef.current || !dataArrayRef.current) return null;
+    analyserRef.current.getByteFrequencyData(dataArrayRef.current);
+    return dataArrayRef.current;
+  };
+
   return (
     <PlayerContext.Provider value={{
       queue, currentIndex, currentSong, isPlaying, progress, duration, volume, shuffle, repeat, favourites,
@@ -671,6 +812,7 @@ function PlayerProvider({ children }) {
       listenTogether, setListenTogether, partner,
       sleepEndAt, setSleepTimer,
       moveInQueue, removeFromQueue, playFromQueue,
+      getFrequencyData,
     }}>
       {children}
     </PlayerContext.Provider>
@@ -683,6 +825,107 @@ const fmtTime = (s) => {
   const sec = Math.floor(s % 60);
   return `${m}:${sec.toString().padStart(2, "0")}`;
 };
+
+/* ============================================================
+   MUSIC VISUALIZER — soft glowing blobs behind everything, reacting
+   to real bass/mid/treble from whatever's currently playing. Sits
+   fixed behind the whole app; gaps between cards/sections let it show
+   through, while solid UI (header, footer, cards) sits on top of it
+   as normal. Falls back to a slow idle "breathing" animation when
+   nothing's playing, or if frequency analysis isn't available.
+   ============================================================ */
+function MusicVisualizer() {
+  const { isPlaying, getFrequencyData } = usePlayer();
+  const canvasRef = useRef(null);
+  const rafRef = useRef(null);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    let w = 0, h = 0;
+    const resize = () => {
+      w = canvas.width = window.innerWidth;
+      h = canvas.height = window.innerHeight;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    // Theme palette — matches the site's signature EQ colors
+    const palette = [
+      [139, 92, 246],  // violet
+      [217, 70, 199],  // magenta
+      [77, 216, 232],  // cyan
+      [232, 184, 75],  // gold
+    ];
+    let huePhase = 0;
+
+    const draw = () => {
+      rafRef.current = requestAnimationFrame(draw);
+      ctx.clearRect(0, 0, w, h);
+
+      const data = getFrequencyData ? getFrequencyData() : null;
+      let bass = 0.15, mid = 0.12, treble = 0.1;
+
+      if (data && isPlayingRef.current) {
+        const n = data.length;
+        const third = Math.max(1, Math.floor(n / 3));
+        let bSum = 0, mSum = 0, tSum = 0;
+        for (let i = 0; i < third; i++) bSum += data[i];
+        for (let i = third; i < third * 2; i++) mSum += data[i];
+        for (let i = third * 2; i < n; i++) tSum += data[i];
+        bass = bSum / third / 255;
+        mid = mSum / third / 255;
+        treble = tSum / Math.max(1, n - third * 2) / 255;
+      } else {
+        // gentle idle ambient breathing when nothing is playing
+        const t = Date.now() / 3000;
+        bass = 0.14 + Math.sin(t) * 0.05;
+        mid = 0.11 + Math.sin(t + 1.2) * 0.04;
+        treble = 0.09 + Math.sin(t + 2.4) * 0.03;
+      }
+
+      huePhase += 0.0018 + bass * 0.01;
+      const cx = w / 2, cy = h * 0.36;
+
+      const blobs = [
+        { amp: bass,   baseR: Math.max(w, h) * 0.32, dx: -w * 0.16, dy: -h * 0.04, offset: 0 },
+        { amp: mid,    baseR: Math.max(w, h) * 0.24, dx: w * 0.18,  dy: h * 0.05,  offset: 1.3 },
+        { amp: treble, baseR: Math.max(w, h) * 0.18, dx: 0,          dy: h * 0.2,   offset: 2.6 },
+      ];
+
+      blobs.forEach((b) => {
+        const colorPos = (huePhase * 0.6 + b.offset) % palette.length;
+        const idx0 = Math.floor(colorPos) % palette.length;
+        const idx1 = (idx0 + 1) % palette.length;
+        const t = colorPos - Math.floor(colorPos);
+        const c0 = palette[idx0], c1 = palette[idx1];
+        const r = Math.round(c0[0] + (c1[0] - c0[0]) * t);
+        const g = Math.round(c0[1] + (c1[1] - c0[1]) * t);
+        const bl = Math.round(c0[2] + (c1[2] - c0[2]) * t);
+        const radius = b.baseR * (0.7 + b.amp * 0.6);
+        const grad = ctx.createRadialGradient(cx + b.dx, cy + b.dy, 0, cx + b.dx, cy + b.dy, radius);
+        grad.addColorStop(0, `rgba(${r},${g},${bl},${(0.14 + b.amp * 0.16).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r},${g},${bl},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx + b.dx, cy + b.dy, radius, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    };
+    draw();
+
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      window.removeEventListener("resize", resize);
+    };
+    // eslint-disable-next-line
+  }, []);
+
+  return <canvas ref={canvasRef} className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true" />;
+}
 
 function NavBar({ view, setView, search, setSearch }) {
   const { siteSettings } = useData();
@@ -1404,7 +1647,12 @@ function HomeView({ search, onOpenSong }) {
   }, [search, songs]);
 
   if (loading) {
-    return <SongGridSkeleton heading="Trending Now" />;
+    return (
+      <div>
+        <PresenceOrb />
+        <SongGridSkeleton heading="Trending Now" />
+      </div>
+    );
   }
   if (error) {
     return <p className="text-sm text-[var(--gold)]">{error}</p>;
@@ -1412,6 +1660,7 @@ function HomeView({ search, onOpenSong }) {
   if (songs.length === 0) {
     return (
       <div>
+        <PresenceOrb />
         <h2 className="font-display font-semibold text-xl mb-2">Trending Now</h2>
         <p className="text-sm text-[var(--text-muted)]">No songs yet — add your first track from the admin dashboard at <code>/admin</code>.</p>
       </div>
@@ -1420,6 +1669,7 @@ function HomeView({ search, onOpenSong }) {
 
   return (
     <div>
+      <PresenceOrb />
       <SongGrid heading={search ? `Results for "${search}"` : "Trending Now"} songs={filtered} onOpen={onOpenSong} />
     </div>
   );
@@ -1773,6 +2023,9 @@ function ChatWidget() {
   const [customBgInput, setCustomBgInput] = useState("");
   const [showThemePicker, setShowThemePicker] = useState(false);
   const [reactingTo, setReactingTo] = useState(null); // message key whose emoji picker is open
+  const [replyTo, setReplyTo] = useState(null); // message object being replied to
+  const [menuFor, setMenuFor] = useState(null); // message key showing the reply/unsend menu
+  const [floatingHearts, setFloatingHearts] = useState([]); // brief pop-and-float animations on send/react
   const [pickerTab, setPickerTab] = useState("color"); // "color" | "background"
   const [presence, setPresence] = useState({});
   const [typing, setTyping] = useState({});
@@ -1897,8 +2150,13 @@ function ChatWidget() {
   const sendMessage = () => {
     const text = draft.trim();
     if (!text || !me || !chatDB) return;
-    chatDB.ref("messages").push({ from: me, text, time: firebase.database.ServerValue.TIMESTAMP });
+    const payload = { from: me, text, time: firebase.database.ServerValue.TIMESTAMP };
+    if (replyTo) {
+      payload.replyTo = { key: replyTo.key, from: replyTo.from, text: replyTo.text };
+    }
+    chatDB.ref("messages").push(payload);
     setDraft("");
+    setReplyTo(null);
   };
 
   const chooseTheme = (id) => {
@@ -1914,18 +2172,62 @@ function ChatWidget() {
     if (chatDB) chatDB.ref("chatBackground").set(url);
   };
 
+  // Brief IG-style pop-and-float animation, spawned from a given
+  // screen position. Auto-removes itself after the animation finishes.
+  const spawnFloatingHeart = (emoji, x, y) => {
+    const id = Date.now() + Math.random();
+    setFloatingHearts((prev) => [...prev, { id, emoji, x, y }]);
+    setTimeout(() => {
+      setFloatingHearts((prev) => prev.filter((h) => h.id !== id));
+    }, 900);
+  };
+
   // Tapping an emoji on a message sets (or, if you already reacted with
   // that same emoji, removes) your reaction — one reaction per person
   // per message, synced live via Firebase.
-  const toggleReaction = (msgKey, emoji) => {
+  const toggleReaction = (msgKey, emoji, e) => {
     if (!chatDB || !me) return;
     const msg = messages.find((m) => m.key === msgKey);
     const current = msg && msg.reactions && msg.reactions[me];
     const ref = chatDB.ref(`messages/${msgKey}/reactions/${me}`);
-    if (current === emoji) ref.remove();
-    else ref.set(emoji);
+    if (current === emoji) {
+      ref.remove();
+    } else {
+      ref.set(emoji);
+      if (e) spawnFloatingHeart(emoji, e.clientX, e.clientY);
+    }
     setReactingTo(null);
   };
+
+  // Instagram-style double-tap — always hearts, regardless of whatever
+  // reaction (if any) was already there.
+  const doubleTapHeart = (msgKey, e) => {
+    if (!chatDB || !me) return;
+    chatDB.ref(`messages/${msgKey}/reactions/${me}`).set("❤️");
+    if (e) spawnFloatingHeart("❤️", e.clientX, e.clientY);
+  };
+
+  // Removes a message for both of you — Firebase just deletes the node.
+  const unsendMessage = (msgKey) => {
+    if (!chatDB) return;
+    chatDB.ref(`messages/${msgKey}`).remove();
+    setMenuFor(null);
+  };
+
+  const startReply = (msg) => {
+    setReplyTo(msg);
+    setMenuFor(null);
+  };
+
+  // "Seen" receipt — marks the newest message as seen by me, whenever
+  // the chat panel is open and there are messages from the other person.
+  useEffect(() => {
+    if (!chatDB || !me || !open || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (last.from !== me) {
+      chatDB.ref(`messages/${last.key}/seenBy/${me}`).set(firebase.database.ServerValue.TIMESTAMP);
+    }
+  }, [messages, open, me]);
 
   return (
     <>
@@ -2147,13 +2449,13 @@ function ChatWidget() {
                 style={bgUrl ? { backgroundImage: `url(${bgUrl})`, backgroundSize: "cover", backgroundPosition: "center" } : {}}
               >
                 {bgUrl && <div className="absolute inset-0 bg-black/45 pointer-events-none" />}
-                <div ref={scrollRef} onClick={() => setReactingTo(null)} className="absolute inset-0 overflow-y-auto px-3 py-4 space-y-3">
+                <div ref={scrollRef} onClick={() => { setReactingTo(null); setMenuFor(null); }} className="absolute inset-0 overflow-y-auto px-3 py-4 space-y-3">
                   {messages.length === 0 && (
                     <p className="text-center text-xs text-[var(--text-muted)] mt-8">
                       No messages yet — say hi 👋
                     </p>
                   )}
-                  {messages.map((m) => {
+                  {messages.map((m, idx) => {
                     // Group this message's reactions by emoji so two people
                     // reacting the same way collapse into one badge with a count.
                     const reactionCounts = {};
@@ -2164,12 +2466,43 @@ function ChatWidget() {
                     }
                     const myReaction = m.reactions && m.reactions[me];
                     const pickerOpen = reactingTo === m.key;
+                    const menuOpen = menuFor === m.key;
+                    const isLast = idx === messages.length - 1;
+                    // "Seen" only makes sense on your own latest message,
+                    // once the other person has actually opened the chat.
+                    const seenByOther = m.from === me && m.seenBy && m.seenBy[other.id];
+                    const showSeen = m.from === me && isLast && seenByOther;
+
+                    let lastTapRef_time = 0; // simple double-tap detector, per bubble
 
                     return (
                       <div key={m.key} className={`chat-bubble-in flex ${m.from === me ? "justify-end" : "justify-start"}`}>
                         <div className="max-w-[76%] relative">
+                          {/* Quoted reply preview, shown above the bubble it belongs to */}
+                          {m.replyTo && (
+                            <div
+                              className={`mb-1 px-2.5 py-1.5 rounded-lg text-[11px] border-l-2 opacity-80 truncate max-w-full ${
+                                m.from === me ? "border-white/60 text-white/85" : "border-[var(--violet)] text-[var(--text-muted)]"
+                              }`}
+                              style={m.from === me ? { background: "rgba(255,255,255,0.12)" } : { background: "rgba(139,92,246,0.12)" }}
+                            >
+                              {m.replyTo.from === me ? "You" : other.name}: {m.replyTo.text}
+                            </div>
+                          )}
+
                           <div
-                            onClick={(e) => { e.stopPropagation(); setReactingTo(pickerOpen ? null : m.key); }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const now = Date.now();
+                              if (now - lastTapRef_time < 300) {
+                                doubleTapHeart(m.key, e);
+                              } else {
+                                setReactingTo(pickerOpen ? null : m.key);
+                              }
+                              lastTapRef_time = now;
+                            }}
+                            onDoubleClick={(e) => { e.stopPropagation(); doubleTapHeart(m.key, e); }}
+                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenuFor(menuOpen ? null : m.key); }}
                             className={`px-3.5 py-2 rounded-2xl text-sm leading-snug break-words cursor-pointer select-none ${
                               m.from === me ? "rounded-br-md text-white" : "rounded-bl-md text-[var(--text)]"
                             }`}
@@ -2190,7 +2523,7 @@ function ChatWidget() {
                               {Object.entries(reactionCounts).map(([emo, count]) => (
                                 <button
                                   key={emo}
-                                  onClick={() => toggleReaction(m.key, emo)}
+                                  onClick={(e) => { e.stopPropagation(); toggleReaction(m.key, emo, e); }}
                                   className={`text-xs rounded-full px-1.5 py-0.5 border transition-transform hover:scale-110 ${
                                     myReaction === emo
                                       ? "border-[var(--text)] bg-black/40"
@@ -2203,7 +2536,7 @@ function ChatWidget() {
                             </div>
                           )}
 
-                          {/* Quick-reaction picker */}
+                          {/* Quick-reaction picker (tap) */}
                           {pickerOpen && (
                             <div
                               className={`absolute -top-11 z-10 flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)]
@@ -2212,7 +2545,7 @@ function ChatWidget() {
                               {REACTION_EMOJIS.map((emo) => (
                                 <button
                                   key={emo}
-                                  onClick={() => toggleReaction(m.key, emo)}
+                                  onClick={(e) => { e.stopPropagation(); toggleReaction(m.key, emo, e); }}
                                   className={`text-base leading-none p-1 rounded-full transition-transform hover:scale-125 ${
                                     myReaction === emo ? "bg-[var(--surface-2)]" : ""
                                   }`}
@@ -2223,9 +2556,45 @@ function ChatWidget() {
                             </div>
                           )}
 
-                          <p className={`font-mono text-[10px] mt-1 ${bgUrl ? "text-white/80" : "text-[var(--text-muted)]"} ${m.from === me ? "text-right" : "text-left"}`}>
-                            {m.time ? fmtClock(m.time) : "sending..."}
-                          </p>
+                          {/* Reply / Unsend menu (right-click, or long-press-style tap-and-hold on mobile via onContextMenu) */}
+                          {menuOpen && (
+                            <div
+                              className={`absolute -top-9 z-20 flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)]
+                                          rounded-full px-1 py-1 shadow-lg text-xs font-medium ${m.from === me ? "right-0" : "left-0"}`}
+                            >
+                              <button
+                                onClick={(e) => { e.stopPropagation(); startReply(m); }}
+                                className="px-2.5 py-1 rounded-full hover:bg-[var(--surface-2)] text-[var(--text)]"
+                              >
+                                Reply
+                              </button>
+                              {m.from === me && (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); unsendMessage(m.key); }}
+                                  className="px-2.5 py-1 rounded-full hover:bg-[var(--surface-2)] text-[var(--gold)]"
+                                >
+                                  Unsend
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          <div className={`flex items-center gap-1.5 mt-1 ${m.from === me ? "justify-end" : "justify-start"}`}>
+                            <button
+                              onClick={(e) => { e.stopPropagation(); startReply(m); }}
+                              className={`text-[10px] underline-offset-2 hover:underline ${bgUrl ? "text-white/70" : "text-[var(--text-muted)]"}`}
+                            >
+                              reply
+                            </button>
+                            <p className={`font-mono text-[10px] ${bgUrl ? "text-white/80" : "text-[var(--text-muted)]"}`}>
+                              {m.time ? fmtClock(m.time) : "sending..."}
+                            </p>
+                          </div>
+                          {showSeen && (
+                            <p className="font-mono text-[9px] text-[var(--text-muted)] text-right mt-0.5">
+                              Seen {fmtClock(seenByOther)}
+                            </p>
+                          )}
                         </div>
                       </div>
                     );
@@ -2243,6 +2612,21 @@ function ChatWidget() {
                 </div>
               </div>
 
+              {/* Reply preview — shows what you're replying to, cancel with the X */}
+              {replyTo && (
+                <div className="border-t border-[var(--border)] px-3.5 py-2 flex items-center justify-between gap-2 bg-[var(--surface-2)] shrink-0">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-medium text-[var(--violet)]">
+                      Replying to {replyTo.from === me ? "yourself" : other.name}
+                    </p>
+                    <p className="text-xs text-[var(--text-muted)] truncate">{replyTo.text}</p>
+                  </div>
+                  <button onClick={() => setReplyTo(null)} className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text)]" aria-label="Cancel reply">
+                    <IconX className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
               <div className="border-t border-[var(--border)] px-3 py-2.5 flex items-center gap-2 shrink-0">
                 <input
                   value={draft}
@@ -2250,14 +2634,15 @@ function ChatWidget() {
                   onKeyDown={(e) => { if (e.key === "Enter") sendMessage(); }}
                   placeholder="Message..."
                   className="flex-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-full px-4 py-2 text-sm
-                             placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
+                             placeholder:text-[var(--text-muted)] transition-transform duration-100 focus:scale-[1.01]
+                             focus:outline-none focus:ring-2 focus:ring-[var(--violet)]/50"
                 />
                 <button
                   onClick={sendMessage}
                   disabled={!draft.trim()}
                   aria-label="Send"
                   className="w-9 h-9 rounded-full flex items-center justify-center text-white disabled:opacity-40 shrink-0
-                             hover:opacity-90 active:scale-95 transition-transform"
+                             hover:opacity-90 active:scale-90 transition-transform duration-150"
                   style={{ background: grad }}
                 >
                   <IconSend className="w-4 h-4" filled />
@@ -2265,6 +2650,17 @@ function ChatWidget() {
               </div>
             </>
           )}
+
+          {/* Floating heart/emoji pop animations — brief, self-removing */}
+          {floatingHearts.map((h) => (
+            <span
+              key={h.id}
+              className="fixed pointer-events-none text-2xl z-[80] float-heart-pop"
+              style={{ left: h.x - 12, top: h.y - 12 }}
+            >
+              {h.emoji}
+            </span>
+          ))}
         </div>
       )}
     </>
@@ -2278,8 +2674,10 @@ function App() {
 
   return (
     <IdentityProvider>
+    <PresenceProvider>
     <DataProvider>
       <PlayerProvider>
+        <MusicVisualizer />
         <NavBar view={view} setView={setView} search={search} setSearch={setSearch} />
         <main className="pt-20 sm:pt-24 pb-28 px-4 sm:px-6 max-w-7xl mx-auto min-h-screen">
           {view === "home" && <HomeView search={search} onOpenSong={setModalSong} />}
@@ -2316,6 +2714,7 @@ function App() {
         <ChatWidget />
       </PlayerProvider>
     </DataProvider>
+    </PresenceProvider>
     </IdentityProvider>
   );
 }
@@ -2331,4 +2730,4 @@ if ("serviceWorker" in navigator) {
 }
 </script>
 </body>
-</html>
+</html>git add .
